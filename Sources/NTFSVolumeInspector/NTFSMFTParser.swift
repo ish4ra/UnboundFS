@@ -1,0 +1,647 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import UnboundFSCore
+
+/// Decoded extent from a non-resident NTFS attribute's data runlist.
+internal struct NTFSDataRun: Equatable {
+    /// Logical Cluster Number on disk, or `nil` for a sparse (zero-filled) run.
+    let lcn: UInt64?
+    /// Length of the run in clusters.
+    let clusterCount: UInt64
+}
+
+/// Decoded NTFS attribute header and payload reference within an MFT record.
+internal struct NTFSAttribute {
+    let typeCode: UInt32
+    let name: String
+    let isNonResident: Bool
+    let residentData: [UInt8]?
+    let dataRuns: [NTFSDataRun]
+    let realSize: UInt64
+}
+
+/// Decoded `$Volume` (MFT record 3) inspection result.
+internal struct NTFSVolumeRecordInfo {
+    let volumeLabel: String?
+    let ntfsVersion: String?
+    let volumeFlags: UInt16?
+    let isDirty: Bool
+    let requiresLogResize: Bool
+    let upgradePending: Bool
+    let isCorrupted: Bool
+}
+
+/// Bounds-checked parser for NTFS MFT records, data runs, `$Volume`, `$LogFile`, and root directory `hiberfil.sys`.
+internal struct NTFSMFTParser {
+    // Well-known MFT record numbers
+    static let mftRecordNumber: UInt64 = 0
+    static let logFileRecordNumber: UInt64 = 2
+    static let volumeRecordNumber: UInt64 = 3
+    static let rootDirectoryRecordNumber: UInt64 = 5
+
+    // Well-known NTFS attribute type codes
+    static let attrVolumeName: UInt32 = 0x60
+    static let attrVolumeInformation: UInt32 = 0x70
+    static let attrData: UInt32 = 0x80
+    static let attrIndexRoot: UInt32 = 0x90
+    static let attrIndexAllocation: UInt32 = 0xA0
+    static let attrEndMarker: UInt32 = 0xFFFF_FFFF
+
+    // $VOLUME_INFORMATION flags
+    static let volumeFlagDirty: UInt16 = 0x0001
+    static let volumeFlagResizeLogFile: UInt16 = 0x0002
+    static let volumeFlagUpgradeOnMount: UInt16 = 0x0004
+
+    // Safety limits against crafted/malicious volumes
+    private static let maxAttributesPerRecord = 256
+    private static let maxDataRuns = 4096
+    private static let maxIndexAllocationBlocks = 2048
+    private static let maxIndexEntriesPerNode = 16384
+
+    private static let fileMagic: [UInt8] = Array("FILE".utf8)
+    private static let indxMagic: [UInt8] = Array("INDX".utf8)
+    private static let rstrMagic: [UInt8] = Array("RSTR".utf8)
+    private static let chkdMagic: [UInt8] = Array("CHKD".utf8)
+
+    private static let activeHiberSignatures: [[UInt8]] = [
+        Array("hibr".utf8),
+        Array("HIBR".utf8),
+        Array("wake".utf8),
+        Array("WAKE".utf8)
+    ]
+
+    private let reader: ReadOnlyImageReader
+    private let bootSector: NTFSBootSector
+    private let mftDataRuns: [NTFSDataRun]
+
+    internal init(reader: ReadOnlyImageReader, bootSector: NTFSBootSector) {
+        self.reader = reader
+        self.bootSector = bootSector
+        self.mftDataRuns = NTFSMFTParser.loadMFTDataRuns(reader: reader, bootSector: bootSector)
+    }
+
+    // MARK: - Reading MFT Records
+
+    /// Reads and validates (including USA fixups) the MFT record at `recordNumber`.
+    internal func readMFTRecord(number recordNumber: UInt64) -> [UInt8]? {
+        let recordSize = UInt64(bootSector.mftRecordSize)
+        let (logicalOffset, overflow) = recordNumber.multipliedReportingOverflow(by: recordSize)
+        guard !overflow else { return nil }
+
+        let raw: [UInt8]?
+        if !mftDataRuns.isEmpty {
+            raw = readFromDataRuns(mftDataRuns, logicalOffset: logicalOffset, length: Int(bootSector.mftRecordSize))
+        } else if let mftBase = bootSector.mftByteOffset {
+            let (physicalOffset, addOverflow) = mftBase.addingReportingOverflow(logicalOffset)
+            if addOverflow {
+                raw = nil
+            } else {
+                raw = try? reader.readBytes(at: physicalOffset, length: Int(bootSector.mftRecordSize))
+            }
+        } else {
+            raw = nil
+        }
+
+        guard let rawRecord = raw, rawRecord.count == Int(bootSector.mftRecordSize) else {
+            return nil
+        }
+        guard Array(rawRecord[0..<4]) == Self.fileMagic else {
+            return nil
+        }
+
+        // Apply USA fixups so sector-boundary bytes are accurately restored.
+        return BinaryReader.applyUSAFixups(to: rawRecord, stride: 512)
+    }
+
+    // MARK: - $Volume (Record 3)
+
+    internal func inspectVolumeRecord() -> NTFSVolumeRecordInfo {
+        guard let record = readMFTRecord(number: Self.volumeRecordNumber) else {
+            return NTFSVolumeRecordInfo(
+                volumeLabel: nil,
+                ntfsVersion: nil,
+                volumeFlags: nil,
+                isDirty: false,
+                requiresLogResize: false,
+                upgradePending: false,
+                isCorrupted: true
+            )
+        }
+
+        let attributes = parseAttributes(in: record)
+        var label: String?
+        var version: String?
+        var flags: UInt16?
+        var foundVolumeInfo = false
+
+        for attr in attributes {
+            if attr.typeCode == Self.attrVolumeName, let data = attr.residentData {
+                let codeUnits = data.count / 2
+                if let decoded = BinaryReader.decodeUTF16LE(data, at: 0, codeUnitCount: codeUnits) {
+                    label = decoded
+                }
+            } else if attr.typeCode == Self.attrVolumeInformation, let data = attr.residentData, data.count >= 12 {
+                let major = data[8]
+                let minor = data[9]
+                if let rawFlags = BinaryReader.uint16LE(data, at: 10) {
+                    version = "\(major).\(minor)"
+                    flags = rawFlags
+                    foundVolumeInfo = true
+                }
+            }
+        }
+
+        guard foundVolumeInfo, let volumeFlags = flags else {
+            return NTFSVolumeRecordInfo(
+                volumeLabel: label,
+                ntfsVersion: version,
+                volumeFlags: flags,
+                isDirty: false,
+                requiresLogResize: false,
+                upgradePending: false,
+                isCorrupted: true
+            )
+        }
+
+        return NTFSVolumeRecordInfo(
+            volumeLabel: label,
+            ntfsVersion: version,
+            volumeFlags: volumeFlags,
+            isDirty: (volumeFlags & Self.volumeFlagDirty) != 0,
+            requiresLogResize: (volumeFlags & Self.volumeFlagResizeLogFile) != 0,
+            upgradePending: (volumeFlags & Self.volumeFlagUpgradeOnMount) != 0,
+            isCorrupted: false
+        )
+    }
+
+    // MARK: - $LogFile (Record 2)
+
+    internal func inspectLogFile() -> JournalState {
+        guard let record = readMFTRecord(number: Self.logFileRecordNumber) else {
+            return .unreadable
+        }
+
+        let attributes = parseAttributes(in: record)
+        guard let dataAttr = attributes.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
+            return .unreadable
+        }
+
+        let pageLength = 4096
+        let pageBytes: [UInt8]?
+        if dataAttr.isNonResident {
+            pageBytes = readFromDataRuns(dataAttr.dataRuns, logicalOffset: 0, length: pageLength)
+        } else if let resident = dataAttr.residentData {
+            pageBytes = resident
+        } else {
+            pageBytes = nil
+        }
+
+        guard let rawPage = pageBytes, rawPage.count >= 4 else {
+            return .unreadable
+        }
+
+        // Freshly formatted volumes (e.g., mkntfs) initialize $LogFile to all 0xFF (or 0x00).
+        let sampleLen = min(rawPage.count, 512)
+        if rawPage[0..<sampleLen].allSatisfy({ $0 == 0xFF }) || rawPage[0..<sampleLen].allSatisfy({ $0 == 0x00 }) {
+            return .uninitialized
+        }
+
+        let magic = Array(rawPage[0..<4])
+        if magic == Self.chkdMagic {
+            return .clean
+        }
+
+        guard magic == Self.rstrMagic, rawPage.count >= 512 else {
+            return .unclean
+        }
+
+        // Apply USA fixups to the restart page.
+        guard let fixedPage = BinaryReader.applyUSAFixups(to: rawPage, stride: 512) else {
+            return .unclean
+        }
+
+        guard let restartAreaOffsetRaw = BinaryReader.uint16LE(fixedPage, at: 0x18) else {
+            return .unclean
+        }
+
+        let restartAreaOffset = Int(restartAreaOffsetRaw)
+        // Restart area needs at least 16 bytes through flags (offset +0x0E..+0x0F).
+        guard restartAreaOffset >= 0x1E, restartAreaOffset + 16 <= fixedPage.count else {
+            return .unclean
+        }
+
+        guard let clientInUseList = BinaryReader.uint16LE(fixedPage, at: restartAreaOffset + 0x0C),
+              let restartFlags = BinaryReader.uint16LE(fixedPage, at: restartAreaOffset + 0x0E) else {
+            return .unclean
+        }
+
+        // LOGFILE_NO_CLIENT (0xFFFF) or RESTART_VOLUME_IS_CLEAN (0x0002) indicates a clean unmount.
+        let noActiveClients = (clientInUseList == 0xFFFF)
+        let restartCleanFlag = (restartFlags & 0x0002) != 0
+        return (noActiveClients || restartCleanFlag) ? .clean : .unclean
+    }
+
+    // MARK: - Root Directory (Record 5) & hiberfil.sys
+
+    internal func inspectHibernationState() -> HibernationState {
+        guard let rootRecord = readMFTRecord(number: Self.rootDirectoryRecordNumber) else {
+            return .unreadable
+        }
+
+        let rootAttributes = parseAttributes(in: rootRecord)
+        guard let hiberfilRecordNumber = findRootEntry(namedLowercased: "hiberfil.sys", in: rootAttributes) else {
+            return .notPresent
+        }
+
+        guard let hiberRecord = readMFTRecord(number: hiberfilRecordNumber) else {
+            return .unreadable
+        }
+
+        let hiberAttrs = parseAttributes(in: hiberRecord)
+        guard let dataAttr = hiberAttrs.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
+            return .unreadable
+        }
+
+        let headerBytes: [UInt8]?
+        if dataAttr.isNonResident {
+            headerBytes = readFromDataRuns(dataAttr.dataRuns, logicalOffset: 0, length: 4)
+        } else if let resident = dataAttr.residentData, resident.count >= 4 {
+            headerBytes = Array(resident[0..<4])
+        } else if let resident = dataAttr.residentData, resident.isEmpty {
+            return .inactive
+        } else {
+            headerBytes = nil
+        }
+
+        guard let signature = headerBytes, signature.count == 4 else {
+            return .unreadable
+        }
+
+        if Self.activeHiberSignatures.contains(signature) {
+            return .active
+        }
+
+        if signature == [0, 0, 0, 0] {
+            return .inactive
+        }
+
+        // Unrecognized non-zero header in hiberfil.sys: fail safe by treating as active/unsafe.
+        return .active
+    }
+
+    // MARK: - Root Index Traversal ($INDEX_ROOT & $INDEX_ALLOCATION)
+
+    private func findRootEntry(namedLowercased target: String, in rootAttributes: [NTFSAttribute]) -> UInt64? {
+        // 1. Search resident $INDEX_ROOT (0x90)
+        for attr in rootAttributes where attr.typeCode == Self.attrIndexRoot {
+            if !attr.name.isEmpty && attr.name != "$I30" {
+                continue
+            }
+            guard let data = attr.residentData, data.count >= 32 else { continue }
+            // Index Root header is 16 bytes; Index Node Header starts at byte 16.
+            if let found = searchIndexNode(in: data, nodeHeaderOffset: 16, targetLowercased: target) {
+                return found
+            }
+        }
+
+        // 2. Search non-resident $INDEX_ALLOCATION (0xA0) blocks ("INDX")
+        let blockSize = Int(bootSector.indexBlockSize)
+        guard blockSize >= 512 else { return nil }
+
+        for attr in rootAttributes where attr.typeCode == Self.attrIndexAllocation && attr.isNonResident {
+            if !attr.name.isEmpty && attr.name != "$I30" {
+                continue
+            }
+            let totalBlocks = min(Int(attr.realSize / UInt64(blockSize)), Self.maxIndexAllocationBlocks)
+            for blockIndex in 0..<totalBlocks {
+                let logicalOffset = UInt64(blockIndex) * UInt64(blockSize)
+                guard let rawBlock = readFromDataRuns(attr.dataRuns, logicalOffset: logicalOffset, length: blockSize),
+                      rawBlock.count == blockSize,
+                      Array(rawBlock[0..<4]) == Self.indxMagic,
+                      let fixedBlock = BinaryReader.applyUSAFixups(to: rawBlock, stride: 512) else {
+                    continue
+                }
+                // In an INDX block, the Index Node Header starts at offset 0x18 (24).
+                if let found = searchIndexNode(in: fixedBlock, nodeHeaderOffset: 24, targetLowercased: target) {
+                    return found
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private func searchIndexNode(in buffer: [UInt8], nodeHeaderOffset: Int, targetLowercased: String) -> UInt64? {
+        guard nodeHeaderOffset >= 0, nodeHeaderOffset + 16 <= buffer.count else {
+            return nil
+        }
+        guard let entriesRelOffset = BinaryReader.uint32LE(buffer, at: nodeHeaderOffset),
+              let totalNodeSize = BinaryReader.uint32LE(buffer, at: nodeHeaderOffset + 4) else {
+            return nil
+        }
+
+        let startOffset = nodeHeaderOffset + Int(entriesRelOffset)
+        let endOffset = min(buffer.count, nodeHeaderOffset + Int(totalNodeSize))
+        guard startOffset >= nodeHeaderOffset + 16, startOffset < endOffset else {
+            return nil
+        }
+
+        var cursor = startOffset
+        var entryCount = 0
+
+        while cursor + 16 <= endOffset && entryCount < Self.maxIndexEntriesPerNode {
+            entryCount += 1
+
+            guard let fileRef = BinaryReader.uint64LE(buffer, at: cursor),
+                  let entryLengthRaw = BinaryReader.uint16LE(buffer, at: cursor + 8),
+                  let streamLengthRaw = BinaryReader.uint16LE(buffer, at: cursor + 10),
+                  let entryFlags = BinaryReader.uint32LE(buffer, at: cursor + 12) else {
+                break
+            }
+
+            let entryLength = Int(entryLengthRaw)
+            let streamLength = Int(streamLengthRaw)
+
+            // Guard against zero/malformed entry lengths.
+            guard entryLength >= 16, cursor + entryLength <= endOffset else {
+                break
+            }
+
+            // Bit 0x02 marks the terminal (last) index entry in this node.
+            if (entryFlags & 0x02) != 0 {
+                break
+            }
+
+            // $FILE_NAME payload starts at cursor + 16; filename length at +0x40 (64), chars at +0x42 (66).
+            if streamLength >= 66 && cursor + 16 + streamLength <= cursor + entryLength {
+                let fnStart = cursor + 16
+                let nameLength = Int(buffer[fnStart + 64])
+                if let fileName = BinaryReader.decodeUTF16LE(buffer, at: fnStart + 66, codeUnitCount: nameLength),
+                   fileName.lowercased() == targetLowercased {
+                    // Lower 48 bits hold the MFT record index; upper 16 bits hold the sequence number.
+                    return fileRef & 0x0000_FFFF_FFFF_FFFF
+                }
+            }
+
+            cursor += entryLength
+        }
+
+        return nil
+    }
+
+    // MARK: - Attribute & Data Run Decoding
+
+    internal func parseAttributes(in record: [UInt8]) -> [NTFSAttribute] {
+        guard let firstAttrOffsetRaw = BinaryReader.uint16LE(record, at: 0x14),
+              let usedSizeRaw = BinaryReader.uint32LE(record, at: 0x18) else {
+            return []
+        }
+
+        let limit = min(record.count, Int(usedSizeRaw))
+        var cursor = Int(firstAttrOffsetRaw)
+        guard cursor >= 24, cursor < limit else {
+            return []
+        }
+
+        var results: [NTFSAttribute] = []
+        var count = 0
+
+        while cursor + 4 <= limit && count < Self.maxAttributesPerRecord {
+            count += 1
+            guard let typeCode = BinaryReader.uint32LE(record, at: cursor) else { break }
+            if typeCode == Self.attrEndMarker {
+                break
+            }
+
+            guard cursor + 16 <= limit,
+                  let attrLengthRaw = BinaryReader.uint32LE(record, at: cursor + 4) else {
+                break
+            }
+
+            let attrLength = Int(attrLengthRaw)
+            guard attrLength >= 16, cursor + attrLength <= limit else {
+                break
+            }
+
+            let nonResidentFlag = record[cursor + 8]
+            let nameLength = Int(record[cursor + 9])
+            let nameOffset = Int(BinaryReader.uint16LE(record, at: cursor + 10) ?? 0)
+
+            let attrName: String
+            if nameLength > 0 && nameOffset >= 16 && nameOffset + (nameLength * 2) <= attrLength {
+                attrName = BinaryReader.decodeUTF16LE(record, at: cursor + nameOffset, codeUnitCount: nameLength) ?? ""
+            } else {
+                attrName = ""
+            }
+
+            if nonResidentFlag == 0 {
+                // Resident attribute (header >= 24 bytes)
+                if attrLength >= 24,
+                   let valueLengthRaw = BinaryReader.uint32LE(record, at: cursor + 16),
+                   let valueOffsetRaw = BinaryReader.uint16LE(record, at: cursor + 20) {
+                    let valueLength = Int(valueLengthRaw)
+                    let valueOffset = Int(valueOffsetRaw)
+                    if valueOffset >= 24, valueOffset + valueLength <= attrLength {
+                        let start = cursor + valueOffset
+                        let payload = Array(record[start..<(start + valueLength)])
+                        results.append(NTFSAttribute(
+                            typeCode: typeCode,
+                            name: attrName,
+                            isNonResident: false,
+                            residentData: payload,
+                            dataRuns: [],
+                            realSize: UInt64(valueLength)
+                        ))
+                    }
+                }
+            } else {
+                // Non-resident attribute (header >= 64 bytes)
+                if attrLength >= 64,
+                   let runsOffsetRaw = BinaryReader.uint16LE(record, at: cursor + 32),
+                   let realSize = BinaryReader.uint64LE(record, at: cursor + 48) {
+                    let runsOffset = Int(runsOffsetRaw)
+                    if runsOffset >= 64 && runsOffset < attrLength {
+                        let runSlice = Array(record[(cursor + runsOffset)..<(cursor + attrLength)])
+                        let runs = Self.decodeDataRuns(runSlice, totalClusters: bootSector.totalClusters)
+                        results.append(NTFSAttribute(
+                            typeCode: typeCode,
+                            name: attrName,
+                            isNonResident: true,
+                            residentData: nil,
+                            dataRuns: runs,
+                            realSize: realSize
+                        ))
+                    }
+                }
+            }
+
+            cursor += attrLength
+        }
+
+        return results
+    }
+
+    internal static func decodeDataRuns(_ bytes: [UInt8], totalClusters: UInt64) -> [NTFSDataRun] {
+        var runs: [NTFSDataRun] = []
+        var cursor = 0
+        var currentLCN: Int64 = 0
+
+        while cursor < bytes.count && runs.count < Self.maxDataRuns {
+            let header = bytes[cursor]
+            if header == 0x00 {
+                break
+            }
+            cursor += 1
+
+            let lengthFieldSize = Int(header & 0x0F)
+            let offsetFieldSize = Int((header >> 4) & 0x0F)
+
+            guard lengthFieldSize >= 1, lengthFieldSize <= 8,
+                  offsetFieldSize <= 8,
+                  cursor + lengthFieldSize + offsetFieldSize <= bytes.count else {
+                break
+            }
+
+            var clusterCount: UInt64 = 0
+            for i in 0..<lengthFieldSize {
+                clusterCount |= UInt64(bytes[cursor + i]) << UInt64(i * 8)
+            }
+            cursor += lengthFieldSize
+
+            guard clusterCount > 0 else {
+                break
+            }
+
+            if offsetFieldSize == 0 {
+                // Sparse run
+                runs.append(NTFSDataRun(lcn: nil, clusterCount: clusterCount))
+            } else {
+                var rawDelta: UInt64 = 0
+                for i in 0..<offsetFieldSize {
+                    rawDelta |= UInt64(bytes[cursor + i]) << UInt64(i * 8)
+                }
+                cursor += offsetFieldSize
+
+                // Sign-extend offsetFieldSize-byte signed integer.
+                let signBit: UInt64 = 1 << UInt64(offsetFieldSize * 8 - 1)
+                let signedDelta: Int64
+                if (rawDelta & signBit) != 0 && offsetFieldSize < 8 {
+                    let mask = ~((UInt64(1) << UInt64(offsetFieldSize * 8)) - 1)
+                    signedDelta = Int64(bitPattern: rawDelta | mask)
+                } else {
+                    signedDelta = Int64(bitPattern: rawDelta)
+                }
+
+                let (nextLCN, overflow) = currentLCN.addingReportingOverflow(signedDelta)
+                guard !overflow, nextLCN >= 0 else {
+                    break
+                }
+                let lcnUInt = UInt64(nextLCN)
+                let (runEnd, endOverflow) = lcnUInt.addingReportingOverflow(clusterCount)
+                guard !endOverflow, runEnd <= totalClusters else {
+                    break
+                }
+
+                currentLCN = nextLCN
+                runs.append(NTFSDataRun(lcn: lcnUInt, clusterCount: clusterCount))
+            }
+        }
+
+        return runs
+    }
+
+    private func readFromDataRuns(_ runs: [NTFSDataRun], logicalOffset: UInt64, length: Int) -> [UInt8]? {
+        guard length >= 0 else { return nil }
+        if length == 0 { return [] }
+
+        let clusterSize = UInt64(bootSector.clusterSize)
+        var output = [UInt8](repeating: 0, count: length)
+        var bytesRemaining = length
+        var currentLogical = logicalOffset
+        var outputCursor = 0
+
+        var runLogicalStart: UInt64 = 0
+        for run in runs {
+            let (runByteLength, mulOverflow) = run.clusterCount.multipliedReportingOverflow(by: clusterSize)
+            guard !mulOverflow else { return nil }
+            let (runLogicalEnd, endOverflow) = runLogicalStart.addingReportingOverflow(runByteLength)
+            guard !endOverflow else { return nil }
+
+            if currentLogical >= runLogicalStart && currentLogical < runLogicalEnd {
+                let offsetInsideRun = currentLogical - runLogicalStart
+                let available = runByteLength - offsetInsideRun
+                let chunkSize = Int(min(UInt64(bytesRemaining), available))
+
+                if let lcn = run.lcn {
+                    let (diskRunStart, diskOverflow) = lcn.multipliedReportingOverflow(by: clusterSize)
+                    guard !diskOverflow else { return nil }
+                    let (diskOffset, offsetOverflow) = diskRunStart.addingReportingOverflow(offsetInsideRun)
+                    guard !offsetOverflow else { return nil }
+                    guard let chunk = try? reader.readBytes(at: diskOffset, length: chunkSize) else {
+                        return nil
+                    }
+                    output.replaceSubrange(outputCursor..<(outputCursor + chunkSize), with: chunk)
+                }
+                // Sparse runs remain zero-filled in `output`.
+
+                outputCursor += chunkSize
+                currentLogical += UInt64(chunkSize)
+                bytesRemaining -= chunkSize
+                if bytesRemaining == 0 {
+                    return output
+                }
+            }
+
+            runLogicalStart = runLogicalEnd
+        }
+
+        return nil
+    }
+
+    private static func loadMFTDataRuns(reader: ReadOnlyImageReader, bootSector: NTFSBootSector) -> [NTFSDataRun] {
+        guard let mftOffset = bootSector.mftByteOffset,
+              let rawMFT0 = try? reader.readBytes(at: mftOffset, length: Int(bootSector.mftRecordSize)),
+              Array(rawMFT0[0..<4]) == Self.fileMagic,
+              let fixedMFT0 = BinaryReader.applyUSAFixups(to: rawMFT0, stride: 512) else {
+            return []
+        }
+
+        // Parse MFT record 0's unnamed $DATA attribute directly without recursing.
+        guard let firstAttrOffsetRaw = BinaryReader.uint16LE(fixedMFT0, at: 0x14),
+              let usedSizeRaw = BinaryReader.uint32LE(fixedMFT0, at: 0x18) else {
+            return []
+        }
+
+        let limit = min(fixedMFT0.count, Int(usedSizeRaw))
+        var cursor = Int(firstAttrOffsetRaw)
+        var count = 0
+
+        while cursor + 4 <= limit && count < Self.maxAttributesPerRecord {
+            count += 1
+            guard let typeCode = BinaryReader.uint32LE(fixedMFT0, at: cursor) else { break }
+            if typeCode == Self.attrEndMarker { break }
+            guard cursor + 16 <= limit,
+                  let attrLengthRaw = BinaryReader.uint32LE(fixedMFT0, at: cursor + 4) else { break }
+            let attrLength = Int(attrLengthRaw)
+            guard attrLength >= 16, cursor + attrLength <= limit else { break }
+
+            let nonResidentFlag = fixedMFT0[cursor + 8]
+            let nameLength = Int(fixedMFT0[cursor + 9])
+
+            if typeCode == Self.attrData && nonResidentFlag != 0 && nameLength == 0 && attrLength >= 64 {
+                if let runsOffsetRaw = BinaryReader.uint16LE(fixedMFT0, at: cursor + 32) {
+                    let runsOffset = Int(runsOffsetRaw)
+                    if runsOffset >= 64 && runsOffset < attrLength {
+                        let runBytes = Array(fixedMFT0[(cursor + runsOffset)..<(cursor + attrLength)])
+                        return decodeDataRuns(runBytes, totalClusters: bootSector.totalClusters)
+                    }
+                }
+            }
+
+            cursor += attrLength
+        }
+
+        return []
+    }
+}
