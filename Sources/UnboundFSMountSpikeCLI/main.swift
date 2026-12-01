@@ -15,18 +15,19 @@ private func printUsage() {
     let usage = """
     Usage: unboundfs-mount-spike <image-path> <mount-point> --ntfs3g <binary-path> [options]
 
-    Phase 2b read-only spike helper for mounting disposable NTFS disk images via
-    OpenMacFUSE + ntfs-3g 2026.11.30 after passing NTFSVolumeInspector safety gates.
+    Disposable-image mount CLI for OpenMacFUSE + ntfs-3g 2026.11.30 after
+    passing NTFSVolumeInspector safety gates.
 
     Guardrails:
-      - Strictly read-only (MountPolicy.default)
+      - Defaults strictly to read-only (MountPolicy.default)
       - Refuses physical block devices (/dev/disk*, /dev/rdisk*)
 
     Options:
-      --ntfs3g <path>   Path to the statically linked OpenMacFUSE ntfs-3g binary
-      --dry-run         Validate safety gates and print the exact command without mounting
-      --json            Print the pre-mount VolumeSafetyReport as JSON
-      -h, --help        Show this help message
+      --ntfs3g <path>           Path to the statically linked OpenMacFUSE ntfs-3g binary
+      --allow-experimental-rw   Explicitly opt into read/write on a clean disposable image
+      --dry-run                 Validate safety gates and print the exact command without mounting
+      --json                    Print the pre-mount VolumeSafetyReport as JSON
+      -h, --help                Show this help message
     """
     fputs(usage + "\n", stderr)
 }
@@ -37,6 +38,7 @@ private func runSpike() -> Int32 {
     var ntfs3gPath: String?
     var dryRun = false
     var jsonOutput = false
+    var allowExperimentalRW = false
 
     var index = 0
     while index < args.count {
@@ -49,6 +51,8 @@ private func runSpike() -> Int32 {
             dryRun = true
         case "--json":
             jsonOutput = true
+        case "--allow-experimental-rw":
+            allowExperimentalRW = true
         case "--ntfs3g":
             index += 1
             guard index < args.count else {
@@ -94,19 +98,20 @@ private func runSpike() -> Int32 {
         }
     }
 
-    // 2. Construct OpenMacFUSE backend locked to disposable images and read-only mode.
+    // 2. Construct OpenMacFUSE backend locked to disposable images (physical devices always blocked here).
     let config = OpenMacFUSEConfiguration(
         ntfs3gBinaryPath: binaryPath,
         allowPhysicalDevices: false,
-        allowExperimentalWrites: false
+        allowExperimentalWrites: allowExperimentalRW
     )
+    let policy = MountPolicy(requestedMode: allowExperimentalRW ? .readWrite : .readOnly)
     let backend = OpenMacFUSEBackend(configuration: config, verifyExecutables: !dryRun)
 
     do {
         let (mode, mountArgs) = try backend.buildMountArguments(
             deviceOrImagePath: imagePath,
             mountPoint: mountPoint,
-            policy: .default,
+            policy: policy,
             report: report
         )
 
@@ -119,10 +124,10 @@ private func runSpike() -> Int32 {
         try backend.mount(
             deviceOrImagePath: imagePath,
             mountPoint: mountPoint,
-            policy: .default,
+            policy: policy,
             report: report
         )
-        print("Mounted '\(imagePath)' read-only at '\(mountPoint)' via OpenMacFUSE.")
+        print("Mounted '\(imagePath)' (\(mode.rawValue)) at '\(mountPoint)' via OpenMacFUSE.")
         return 0
     } catch let error as OpenMacFUSEBackendError {
         fputs("Error: \(error.description)\n", stderr)

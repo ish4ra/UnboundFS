@@ -48,8 +48,8 @@ jobs:
           path: /tmp/disposable-ntfs-images.tar.gz
           retention-days: 1
 
-  macos-swift-and-openmacfuse-spike:
-    name: macOS 15 (Apple Silicon) Swift Tests, OpenMacFUSE Spike & App Bundle
+  macos-swift-and-openmacfuse-rw:
+    name: macOS 15 (Apple Silicon) Swift Tests, OpenMacFUSE R/O + R/W & App Bundle
     runs-on: macos-15
     needs: linux-swift-and-disposable-ntfs
     steps:
@@ -100,15 +100,89 @@ jobs:
             .build/openmacfuse-ntfs3g/bin/ntfs-3g \
             /tmp/unboundfs-ci-images
 
-      - name: Package and verify UnboundFS.app bundle (iconutil, plutil, ad-hoc codesign)
+      - name: Run live guarded Read/Write OpenMacFUSE test on disposable NTFS image
         run: |
-          chmod +x scripts/package-app-bundle.sh
-          ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
-          ditto -c -k --sequesterRsrc --keepParent .build/UnboundFS.app /tmp/UnboundFS-macOS-arm64-Phase2c.zip
+          chmod +x scripts/test-openmacfuse-rw-mount.sh
+          ./scripts/test-openmacfuse-rw-mount.sh \
+            .build/debug/unboundfs-mount-spike \
+            .build/debug/unboundfs-inspect \
+            .build/openmacfuse-ntfs3g/bin/ntfs-3g \
+            /tmp/unboundfs-ci-images \
+            /tmp/unboundfs-rw-out
+          tar -czf /tmp/macos-written-ntfs.tar.gz -C /tmp/unboundfs-rw-out .
 
-      - name: Upload Phase 2c UnboundFS.app artifact (read-only companion preview)
+      - name: Upload macOS-written disposable NTFS image for Windows chkdsk & Linux ntfs3 verification
         uses: actions/upload-artifact@v4
         with:
-          name: UnboundFS-macOS-arm64-Phase2c
-          path: /tmp/UnboundFS-macOS-arm64-Phase2c.zip
+          name: macos-written-ntfs
+          path: /tmp/macos-written-ntfs.tar.gz
+          retention-days: 1
+
+      - name: Package and verify UnboundFS.app bundle (iconutil, plutil, ad-hoc codesign)
+        run: |
+          chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
+          ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
+          ditto -c -k --sequesterRsrc --keepParent .build/UnboundFS.app /tmp/UnboundFS-macOS-arm64-Phase3a.zip
+
+      - name: Upload Phase 3a UnboundFS.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnboundFS-macOS-arm64-Phase3a
+          path: /tmp/UnboundFS-macOS-arm64-Phase3a.zip
           retention-days: 7
+
+  linux-ntfs3-readback:
+    name: Cross-OS Linux ntfs3 Read-Back Verification
+    runs-on: ubuntu-latest
+    needs: macos-swift-and-openmacfuse-rw
+    steps:
+      - name: Download macOS-written NTFS image
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-written-ntfs
+          path: /tmp/macos-written
+
+      - name: Verify macOS-written NTFS volume using Linux kernel ntfs3 driver
+        run: |
+          mkdir -p /tmp/rw-verify /tmp/rw-mnt
+          tar -xzf /tmp/macos-written/macos-written-ntfs.tar.gz -C /tmp/rw-verify
+          sudo mount -t ntfs3 -o loop,ro /tmp/rw-verify/rw-test.img /tmp/rw-mnt
+          trap 'sudo umount /tmp/rw-mnt || true' EXIT
+
+          EXPECTED_HELLO="Written by UnboundFS on macOS 15 Apple Silicon via OpenMacFUSE + ntfs-3g 2026.11.30"
+          ACTUAL_HELLO="$(cat /tmp/rw-mnt/hello-from-macos.txt)"
+          test "$ACTUAL_HELLO" = "$EXPECTED_HELLO"
+
+          EXPECTED_SHA="$(cat /tmp/rw-verify/payload-2m.sha256)"
+          ACTUAL_SHA="$(sha256sum /tmp/rw-mnt/nested/dir/payload-2m.bin | awk '{print $1}')"
+          test "$ACTUAL_SHA" = "$EXPECTED_SHA"
+
+          test -f /tmp/rw-mnt/café-ümlaut.txt
+          test -f /tmp/rw-mnt/after-rename.txt
+          test ! -e /tmp/rw-mnt/before-rename.txt
+          test ! -e /tmp/rw-mnt/ephemeral.txt
+
+          echo "PASS: Linux kernel ntfs3 verified all files, Unicode NFC name, rename/delete, and 2 MiB SHA-256!"
+
+  windows-chkdsk-verify:
+    name: Cross-OS Microsoft Windows chkdsk & Read-Back Verification
+    runs-on: windows-latest
+    needs: macos-swift-and-openmacfuse-rw
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download macOS-written NTFS image
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-written-ntfs
+          path: C:\unboundfs-win-in
+
+      - name: Extract macOS-written NTFS image and verify with Microsoft Windows chkdsk
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\unboundfs-win-img | Out-Null
+          tar -xzf C:\unboundfs-win-in\macos-written-ntfs.tar.gz -C C:\unboundfs-win-img
+          .\scripts\verify-windows-chkdsk.ps1 `
+            -RawImagePath C:\unboundfs-win-img\rw-test.img `
+            -ExpectedSha256Path C:\unboundfs-win-img\payload-2m.sha256
