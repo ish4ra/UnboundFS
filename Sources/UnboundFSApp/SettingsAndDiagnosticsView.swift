@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#if os(macOS)
+import SwiftUI
+import UnboundFSCore
+import UnboundFSDriveMonitor
+
+/// Settings, In-App Updates (Stable / Beta channels), Launch at Login, and 1-Click Diagnostics panel.
+struct SettingsAndDiagnosticsView: View {
+    @ObservedObject var viewModel: UnboundFSAppViewModel
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Settings & Updates")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Button("Back") {
+                    onClose()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+            }
+
+            updatesCard
+            generalSettingsCard
+            diagnosticsCard
+        }
+    }
+
+    // MARK: - In-App Updates Card
+
+    private var updatesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("In-App Updates", systemImage: "arrow.down.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Text("v\(InAppUpdater.currentAppVersionString)")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ShearTheme.steel)
+            }
+
+            HStack {
+                Text("Channel")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+                Spacer()
+                Picker("", selection: Binding(
+                    get: { viewModel.updateChannel },
+                    set: { viewModel.setUpdateChannel($0) }
+                )) {
+                    ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                        Text(channel.displayName).tag(channel)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 155)
+            }
+
+            Toggle(isOn: Binding(
+                get: { viewModel.checkUpdatesOnLaunch },
+                set: { viewModel.setCheckUpdatesOnLaunch($0) }
+            )) {
+                Text("Check for updates on launch")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            updateStatusContent
+
+            Button {
+                viewModel.checkForUpdates(manual: true)
+            } label: {
+                HStack {
+                    if case .checking = viewModel.updateState {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                    }
+                    Text(isCheckingUpdates ? "Checking GitHub Releases…" : "Check for Updates Now")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(isUpdateBusy)
+        }
+        .padding(10)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    @ViewBuilder
+    private var updateStatusContent: some View {
+        switch viewModel.updateState {
+        case .idle:
+            EmptyView()
+
+        case .checking:
+            Text("Contacting GitHub Releases (\(viewModel.updateChannel.displayName))…")
+                .font(.system(size: 10.5))
+                .foregroundStyle(ShearTheme.steel)
+
+        case .upToDate:
+            Text("You are on the latest \(viewModel.updateChannel.displayName) build.")
+                .font(.system(size: 10.8))
+                .foregroundStyle(Color.green)
+
+        case .updateAvailable(let update):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Update available: \(update.tagName)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(ShearTheme.reversedEmber)
+                    Spacer()
+                    Text(DriveDiagnosticsPresenter.formatByteCount(update.dmgSizeBytes))
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+
+                if !update.releaseNotes.isEmpty {
+                    Text(update.releaseNotes.prefix(220))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ShearTheme.silver)
+                        .lineLimit(4)
+                }
+
+                if !viewModel.managedReadWriteMounts.isEmpty {
+                    Text("Eject or switch active Read/Write drives to Read-Only before installing.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ShearTheme.ember)
+                }
+
+                Button {
+                    viewModel.installAvailableUpdate(update)
+                } label: {
+                    Label("Download, Verify SHA-256 & Install", systemImage: "arrow.down.to.line")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.managedReadWriteMounts.isEmpty)
+            }
+            .padding(8)
+            .background(ShearTheme.ember.opacity(0.12))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+        case .downloading(let version, let message):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                Text("Updating to \(version): \(message)")
+                    .font(.system(size: 10.8))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+
+        case .installing(let version):
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    .scaleEffect(0.7)
+                Text("Installing \(version) and relaunching…")
+                    .font(.system(size: 10.8))
+                    .foregroundStyle(ShearTheme.reversedEmber)
+            }
+
+        case .readyInFinder(_, let message):
+            Text(message)
+                .font(.system(size: 10.8))
+                .foregroundStyle(Color.green)
+
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 10.8))
+                .foregroundStyle(ShearTheme.ember)
+        }
+    }
+
+    private var isCheckingUpdates: Bool {
+        if case .checking = viewModel.updateState { return true }
+        return false
+    }
+
+    private var isUpdateBusy: Bool {
+        switch viewModel.updateState {
+        case .checking, .downloading, .installing:
+            return true
+        default:
+            return false
+        }
+    }
+
+    // MARK: - General Settings (Launch at Login)
+
+    private var generalSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Startup", systemImage: "power.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ShearTheme.paper)
+
+            Toggle(isOn: Binding(
+                get: { viewModel.launchAtLoginEnabled },
+                set: { viewModel.setLaunchAtLogin($0) }
+            )) {
+                Text("Launch UnboundFS at login")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            Text("Uses native macOS Login Items (SMAppService). No background helper daemon required.")
+                .font(.system(size: 10.2))
+                .foregroundStyle(ShearTheme.steel)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    // MARK: - Diagnostics & Bug Report Card
+
+    private var diagnosticsCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label("Diagnostics & Logs", systemImage: "doc.text.magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Text("\(viewModel.diagnosticEventCount) events")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(ShearTheme.steel)
+            }
+
+            Text("Copies macOS version, detected drive states, recent app events, and OpenMacFUSE log tail (no passwords or secrets) for troubleshooting.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                viewModel.copyDiagnosticsReportToClipboard()
+            } label: {
+                Label("Copy Diagnostics Log", systemImage: "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(ShearTheme.graphite)
+                    .foregroundStyle(ShearTheme.paper)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+}
+#endif

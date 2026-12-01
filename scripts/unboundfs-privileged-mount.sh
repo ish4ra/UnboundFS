@@ -129,6 +129,8 @@ case "$ACTION" in
         export OPENMACFUSE_WATCHDOG_S=30
         export OPENMACFUSE_GUARD=1
         export OPENMACFUSE_GUARD_S=20
+        export OPENMACFUSE_LOG="/tmp/unboundfs-openmacfuse.log"
+        touch "$OPENMACFUSE_LOG" && chmod 644 "$OPENMACFUSE_LOG" || true
 
         MOUNT_OPTS="rw,windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=${SAFE_VOLNAME}"
         if ! "$NTFS3G_BIN" -o "$MOUNT_OPTS" "/dev/r${BSD_NAME}" "$MOUNT_POINT"; then

@@ -6,6 +6,7 @@ import Darwin
 import Foundation
 import NTFSVolumeInspector
 import OpenMacFUSEBackend
+import ServiceManagement
 import UnboundFSCore
 import UnboundFSDriveMonitor
 
@@ -18,32 +19,74 @@ struct ManagedReadWriteMount: Equatable {
 
 @MainActor
 final class UnboundFSAppViewModel: ObservableObject {
+    private enum DefaultsKeys {
+        static let updateChannel = "UnboundFS.UpdateChannel"
+        static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
+    }
+
     @Published private(set) var drives: [DetectedDrive] = []
     @Published private(set) var managedReadWriteMounts: [String: ManagedReadWriteMount] = [:]
     @Published private(set) var inspectedReportsByBSD: [String: VolumeSafetyReport] = [:]
     @Published private(set) var inspectedImageReport: VolumeSafetyReport?
     @Published private(set) var busyDriveID: String?
+    @Published private(set) var updateState: UpdateState = .idle
+    @Published private(set) var updateChannel: UpdateChannel
+    @Published private(set) var checkUpdatesOnLaunch: Bool
+    @Published private(set) var launchAtLoginEnabled: Bool = false
+    @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
+    @Published var pendingQuitConfirmation: Bool = false
     @Published var statusBanner: String?
     @Published var errorBanner: String?
 
     private let monitor: any DriveMonitoring
     private let inspector: any VolumeInspecting
     private let coordinator: PhysicalMountCoordinator?
+    private let updater: InAppUpdater
+    private let logger = DiagnosticsLogger(maxEntries: 500)
 
     init(
         monitor: any DriveMonitoring = DiskArbitrationMonitor(),
         inspector: any VolumeInspecting = NTFSVolumeInspector(),
-        coordinator: PhysicalMountCoordinator? = PrivilegedToolPaths.fromAppBundle().map { PhysicalMountCoordinator(toolPaths: $0) }
+        coordinator: PhysicalMountCoordinator? = PrivilegedToolPaths.fromAppBundle().map { PhysicalMountCoordinator(toolPaths: $0) },
+        updater: InAppUpdater = InAppUpdater()
     ) {
         self.monitor = monitor
         self.inspector = inspector
         self.coordinator = coordinator
+        self.updater = updater
+
+        let defaults = UserDefaults.standard
+        if let savedChannel = defaults.string(forKey: DefaultsKeys.updateChannel),
+           let parsed = UpdateChannel(rawValue: savedChannel) {
+            self.updateChannel = parsed
+        } else {
+            self.updateChannel = UpdateChannel.defaultChannel(for: InAppUpdater.currentVersion)
+        }
+
+        if defaults.object(forKey: DefaultsKeys.checkUpdatesOnLaunch) != nil {
+            self.checkUpdatesOnLaunch = defaults.bool(forKey: DefaultsKeys.checkUpdatesOnLaunch)
+        } else {
+            self.checkUpdatesOnLaunch = true
+        }
+
+        self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+
+        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue))")
         start()
+
+        if self.checkUpdatesOnLaunch {
+            checkForUpdates(manual: false)
+        }
     }
 
     var isPrivilegedHelperAvailable: Bool {
         coordinator != nil
+    }
+
+    var hasAvailableUpdate: Bool {
+        if case .updateAvailable = updateState { return true }
+        return false
     }
 
     func start() {
@@ -58,6 +101,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         errorBanner = nil
         let updated = monitor.refreshNow()
         reconcileDrives(updated)
+        log("drives", "Manual refresh detected \(drives.count) external NTFS volume(s)")
         statusBanner = drives.isEmpty
             ? "Scanned external disks — no external NTFS volumes connected."
             : "Found \(drives.count) external NTFS volume\(drives.count == 1 ? "" : "s")."
@@ -82,6 +126,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             errorBanner = "\(drive.volumeName) is not currently mounted."
             return
         }
+        log("ui", "Opening Finder at \(mountPoint)")
         NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
     }
 
@@ -95,17 +140,20 @@ final class UnboundFSAppViewModel: ObservableObject {
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Inspecting \(drive.volumeName) strictly read-only…"
+        log("inspect", "Starting raw O_RDONLY inspection for /dev/\(drive.id)")
 
         Task.detached(priority: .userInitiated) {
             do {
                 let report = try coordinator.inspectPhysicalPartition(bsdName: drive.id)
                 await MainActor.run {
                     self.inspectedReportsByBSD[drive.id] = report
+                    self.log("inspect", "/dev/\(drive.id) verdict=\(report.verdict.rawValue) reasons=\(report.reasons.map(\.code.rawValue))")
                     self.statusBanner = "Read-only inspection complete for \(drive.volumeName): \(report.verdict.rawValue)."
                     self.busyDriveID = nil
                 }
             } catch {
                 await MainActor.run {
+                    self.log("inspect", "/dev/\(drive.id) error: \(error)")
                     self.errorBanner = "\(error)"
                     self.statusBanner = nil
                     self.busyDriveID = nil
@@ -130,6 +178,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
+        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName))")
 
         let uid = getuid()
         let gid = getgid()
@@ -151,11 +200,13 @@ final class UnboundFSAppViewModel: ObservableObject {
                             safetyReport: report
                         )
                         self.inspectedReportsByBSD[drive.id] = report
+                        self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint)")
                         self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
                         self.errorBanner = nil
                     case .blockedBySafetyGate(let report):
                         self.inspectedReportsByBSD[drive.id] = report
                         let summary = DriveDiagnosticsPresenter.summarize(report: report)
+                        self.log("mount-rw", "Safety gate blocked /dev/\(drive.id): \(report.reasons.map(\.code.rawValue))")
                         self.errorBanner = "Write mode blocked for \(drive.volumeName): \(summary.headline). \(summary.detail)"
                         self.statusBanner = nil
                     }
@@ -163,6 +214,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                 }
             } catch {
                 await MainActor.run {
+                    self.log("mount-rw", "Failed mounting /dev/\(drive.id) R/W: \(error)")
                     self.errorBanner = "\(error)"
                     self.statusBanner = nil
                     self.busyDriveID = nil
@@ -178,18 +230,21 @@ final class UnboundFSAppViewModel: ObservableObject {
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Flushing and switching \(drive.volumeName) back to Read-Only…"
+        log("unmount-ro", "Switching /dev/\(drive.id) at \(managed.mountPoint) back to macOS Read-Only")
 
         Task.detached(priority: .userInitiated) {
             do {
                 try coordinator.switchToReadOnly(bsdName: drive.id, mountPoint: managed.mountPoint)
                 await MainActor.run {
                     self.managedReadWriteMounts.removeValue(forKey: drive.id)
+                    self.log("unmount-ro", "Switched /dev/\(drive.id) back to Read-Only")
                     self.statusBanner = "\(drive.volumeName) switched safely back to macOS Read-Only."
                     self.busyDriveID = nil
                     self.refresh()
                 }
             } catch {
                 await MainActor.run {
+                    self.log("unmount-ro", "Failed switching /dev/\(drive.id) to Read-Only: \(error)")
                     self.errorBanner = "\(error)"
                     self.statusBanner = nil
                     self.busyDriveID = nil
@@ -203,6 +258,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Safely ejecting \(drive.volumeName)…"
+        log("eject", "Safe eject requested for /dev/\(drive.id) (wholeDisk=\(drive.wholeDiskBSDName))")
 
         if let managed = managedReadWriteMounts[drive.id], let coordinator {
             Task.detached(priority: .userInitiated) {
@@ -214,12 +270,14 @@ final class UnboundFSAppViewModel: ObservableObject {
                     await MainActor.run {
                         self.managedReadWriteMounts.removeValue(forKey: drive.id)
                         self.inspectedReportsByBSD.removeValue(forKey: drive.id)
+                        self.log("eject", "Safely ejected managed R/W drive /dev/\(drive.wholeDiskBSDName)")
                         self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
                         self.busyDriveID = nil
                         self.refresh()
                     }
                 } catch {
                     await MainActor.run {
+                        self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error)")
                         self.errorBanner = "\(error)"
                         self.statusBanner = nil
                         self.busyDriveID = nil
@@ -233,8 +291,10 @@ final class UnboundFSAppViewModel: ObservableObject {
             do {
                 try await monitor.safeEject(drive: drive)
                 self.inspectedReportsByBSD.removeValue(forKey: drive.id)
+                self.log("eject", "Safely ejected /dev/\(drive.wholeDiskBSDName)")
                 self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
             } catch {
+                self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error)")
                 self.errorBanner = "\(error)"
                 self.statusBanner = nil
             }
@@ -258,6 +318,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         errorBanner = nil
         let report = inspector.inspect(imagePath: url.path)
         inspectedImageReport = report
+        log("image-inspect", "Inspected \(url.lastPathComponent): verdict=\(report.verdict.rawValue)")
         statusBanner = "Inspected \(url.lastPathComponent) strictly read-only."
     }
 
@@ -265,7 +326,172 @@ final class UnboundFSAppViewModel: ObservableObject {
         inspectedImageReport = nil
     }
 
-    func quitApp() {
+    // MARK: - In-App Updates
+
+    func setUpdateChannel(_ channel: UpdateChannel) {
+        updateChannel = channel
+        UserDefaults.standard.set(channel.rawValue, forKey: DefaultsKeys.updateChannel)
+        log("updater", "Switched update channel to \(channel.rawValue)")
+        checkForUpdates(manual: true)
+    }
+
+    func setCheckUpdatesOnLaunch(_ enabled: Bool) {
+        checkUpdatesOnLaunch = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKeys.checkUpdatesOnLaunch)
+    }
+
+    func checkForUpdates(manual: Bool) {
+        let channel = updateChannel
+        updateState = .checking
+        log("updater", "Checking GitHub Releases (channel=\(channel.rawValue), current=\(InAppUpdater.currentAppVersionString))")
+
+        Task {
+            do {
+                if let available = try await updater.checkForUpdate(channel: channel) {
+                    self.updateState = .updateAvailable(available)
+                    self.log("updater", "Update available: \(available.tagName) (\(available.dmgFileName))")
+                } else {
+                    self.updateState = .upToDate(checkedAt: Date())
+                    self.log("updater", "Already up to date on channel \(channel.rawValue)")
+                }
+            } catch {
+                self.log("updater", "Update check failed: \(error)")
+                if manual {
+                    self.updateState = .failed("Could not check for updates: \(error)")
+                } else {
+                    self.updateState = .idle
+                }
+            }
+        }
+    }
+
+    func installAvailableUpdate(_ update: AvailableUpdate) {
+        guard managedReadWriteMounts.isEmpty else {
+            errorBanner = "Switch active Read/Write drives to Read-Only or Safe Eject them before installing an update."
+            return
+        }
+
+        updateState = .downloading(version: update.tagName, progressMessage: "Starting download…")
+        log("updater", "Starting download & SHA-256 verification for \(update.tagName)")
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let outcome = try await self.updater.downloadVerifyAndInstall(update: update) { status in
+                    Task { @MainActor in
+                        self.updateState = .downloading(version: update.tagName, progressMessage: status)
+                        self.log("updater", status)
+                    }
+                }
+
+                await MainActor.run {
+                    switch outcome {
+                    case .relaunchingNow:
+                        self.updateState = .installing(version: update.tagName)
+                        self.log("updater", "Swapping bundle and terminating for relaunch into \(update.tagName)")
+                        self.monitor.stopMonitoring()
+                        NSApplication.shared.terminate(nil)
+                    case .openedVerifiedDMG(let dmgPath):
+                        self.updateState = .readyInFinder(
+                            dmgPath: dmgPath,
+                            message: "Verified SHA-256 and opened \(update.dmgFileName) in Finder. Drag UnboundFS.app into Applications to finish updating."
+                        )
+                        self.log("updater", "Verified DMG opened in Finder at \(dmgPath)")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.log("updater", "Update install failed: \(error)")
+                    self.updateState = .failed("Update failed: \(error)")
+                }
+            }
+        }
+    }
+
+    // MARK: - Launch at Login & Diagnostics
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            log("settings", "Launch at login set to \(launchAtLoginEnabled)")
+        } catch {
+            launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+            log("settings", "Launch at login toggle failed: \(error)")
+            errorBanner = "Could not update Launch at Login (move UnboundFS.app to /Applications first): \(error.localizedDescription)"
+        }
+    }
+
+    func copyDiagnosticsReportToClipboard() {
+        let activeMap = managedReadWriteMounts.mapValues(\.mountPoint)
+        let openMacFUSELogTail = Self.readLogTail(at: "/tmp/unboundfs-openmacfuse.log", maxLines: 60)
+        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
+        let report = DiagnosticsReportBuilder.buildReport(
+            appVersion: InAppUpdater.currentAppVersionString,
+            osVersion: osVersion,
+            architecture: InAppUpdater.currentArchitecture,
+            updateChannel: updateChannel,
+            drives: drives,
+            activeReadWriteMounts: activeMap,
+            entries: logger.snapshot(),
+            openMacFUSELogTail: openMacFUSELogTail
+        )
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(report, forType: .string)
+        statusBanner = "Copied diagnostics report to clipboard."
+        log("diagnostics", "Copied sanitized diagnostics report to clipboard")
+    }
+
+    // MARK: - Graceful Quit Safety Guard
+
+    func requestQuit() {
+        if managedReadWriteMounts.isEmpty {
+            terminateNow()
+        } else {
+            pendingQuitConfirmation = true
+        }
+    }
+
+    func switchAllToReadOnlyAndQuit() {
+        pendingQuitConfirmation = false
+        guard let coordinator else {
+            terminateNow()
+            return
+        }
+        let mountsToClose = Array(managedReadWriteMounts.values)
+        statusBanner = "Switching \(mountsToClose.count) active Read/Write mount(s) back to Read-Only before quitting…"
+
+        Task.detached(priority: .userInitiated) {
+            var lastError: Error?
+            for mount in mountsToClose {
+                do {
+                    try coordinator.switchToReadOnly(bsdName: mount.bsdName, mountPoint: mount.mountPoint)
+                } catch {
+                    lastError = error
+                }
+            }
+            await MainActor.run {
+                if let lastError {
+                    self.errorBanner = "Could not switch all drives back to Read-Only before quitting: \(lastError)"
+                    self.statusBanner = nil
+                } else {
+                    self.managedReadWriteMounts.removeAll()
+                    self.terminateNow()
+                }
+            }
+        }
+    }
+
+    func forceQuitKeepingMounts() {
+        pendingQuitConfirmation = false
+        terminateNow()
+    }
+
+    private func terminateNow() {
         monitor.stopMonitoring()
         NSApplication.shared.terminate(nil)
     }
@@ -274,9 +500,22 @@ final class UnboundFSAppViewModel: ObservableObject {
 
     private func reconcileDrives(_ incoming: [DetectedDrive]) {
         let incomingIDs = Set(incoming.map(\.id))
-        // Drop stale managed mounts if the underlying disk disappeared.
         managedReadWriteMounts = managedReadWriteMounts.filter { incomingIDs.contains($0.key) }
         drives = incoming
+    }
+
+    private func log(_ category: String, _ message: String) {
+        logger.record(category: category, message: message)
+        diagnosticEventCount = logger.snapshot().count
+    }
+
+    private static func readLogTail(at path: String, maxLines: Int) -> String? {
+        guard FileManager.default.isReadableFile(atPath: path),
+              let content = try? String(contentsOfFile: path, encoding: .utf8) else {
+            return nil
+        }
+        let lines = content.components(separatedBy: .newlines)
+        return lines.suffix(maxLines).joined(separator: "\n")
     }
 }
 #endif

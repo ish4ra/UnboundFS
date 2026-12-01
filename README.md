@@ -27,7 +27,7 @@ requiring a paid Apple Developer membership.
 - **Implemented (Phase 2b):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` (`UnboundFSCore.MountBackend`), and live macOS 15 Apple Silicon read-only disposable-image CI verification
 - **Implemented (Phase 2c):** Native macOS SwiftUI + AppKit Menu Bar App (`UnboundFS.app`) styled with approved **Shear (Silver & Ember)** tokens/icons, live Disk Arbitration external NTFS drive monitor, plain-language read-only safety diagnostics, disposable image inspector, Open in Finder, and Safe Eject
 - **Implemented (Phase 3a):** Guarded explicit opt-in NTFS Read/Write via `PhysicalMountCoordinator` + bundled `unboundfs-privileged-mount.sh` (strict `disk0` block, mandatory pre-mount `O_RDONLY` inspection, `windows_names`, Unicode NFC, Switch to Read-Only, Safe Eject) + cross-OS CI verification with **Microsoft Windows `chkdsk`** and **Linux kernel `ntfs3`**
-- **Implemented (Phase 4):** Standalone compressed `.dmg` installer packager (`scripts/create-dmg.sh` + SHA-256), in-app Setup & Safety Guide, and manual draft-release workflow (`.github/workflows/release-dmg.yml`)
+- **Implemented (Phase 4):** Standalone compressed `.dmg` installer packager (`scripts/create-dmg.sh` + SHA-256), in-app Setup & Safety Guide, native SHA-256-verified **In-App Updater** with distinct **Stable** & **Beta** channels (`GitHub Releases`), Launch at Login (`SMAppService`), Safe-Quit active-mount guard, 1-click **Copy Diagnostics Log**, and manual draft-release workflow (`.github/workflows/release-dmg.yml`)
 - **Planned (Phase 5):** Optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
 
 ## Commitments
@@ -54,7 +54,7 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 | 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Done.** Live-verified on macOS 15 Apple Silicon CI ([`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md)). |
 | 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Done.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
 | 3a — Guarded opt-in Read/Write & Cross-OS CI | **Done (CI-verified).** Physical drive unmount/remount flow, `Enable R/W` UI, Linux `ntfs3` & Microsoft Windows `chkdsk` pass. |
-| 4 — Standalone `.dmg` installer & Setup Guide | **Implemented.** Verified UDZO `.dmg` + SHA-256 packager, in-app Setup Guide, and manual draft-release workflow. Pending owner M1 physical-USB verification before first public pre-release tag. |
+| 4 — Standalone `.dmg`, In-App Updater & Diagnostics | **Implemented.** Verified UDZO `.dmg` + SHA-256 packager, Stable/Beta SHA-256 in-app self-updater, Launch at Login, Safe-Quit guard, 1-click Diagnostics export, and Setup Guide. Ready for owner M1 physical-USB verification. |
 
 ## Installation & building (macOS Apple Silicon)
 
