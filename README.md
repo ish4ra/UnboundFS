@@ -8,10 +8,9 @@
 <p align="center"><b>A free and open-source macOS utility for using Windows and Linux drives on a Mac.</b></p>
 
 > [!IMPORTANT]
-> **UnboundFS is in early development (Phase 2b — read-only spike).** No end-user release or write mode
-> exists yet. Only the strictly read-only pre-mount safety inspector (`NTFSVolumeInspector`) and a
-> disposable-image read-only `OpenMacFUSE` + `ntfs-3g` spike (`OpenMacFUSEBackend`) are implemented.
-> Never run experimental filesystem software on drives holding unbacked-up data.
+> **UnboundFS is in early development (Phase 2c — Read-Only Companion Menu Bar App).** No public end-user
+> release or NTFS write mode exists yet. Write support arrives only after Phase 3 guarded-write and
+> Windows `chkdsk` validation. Never run experimental filesystem software on drives holding unbacked-up data.
 
 ## Vision
 
@@ -23,10 +22,10 @@ requiring a paid Apple Developer membership.
 ## Goals (planned, not yet implemented unless marked below)
 
 - **Implemented (Phase 2a):** Strictly read-only (`O_RDONLY`) pre-mount NTFS safety inspector (`NTFSVolumeInspector`) and `unboundfs-inspect` CLI detecting BitLocker (`-FVE-FS-`), dirty `$Volume` flags, unclean `$LogFile` journals, active `hiberfil.sys` Windows Fast Startup/hibernation, and truncated/malformed headers
-- **Implemented (Phase 2b — read-only spike):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` conforming to `UnboundFSCore.MountBackend` with read-only & disposable-image guardrails, and `unboundfs-mount-spike` CLI
-- **Planned (Phase 2c):** Drive detection, mounting, unmounting, plain-language read-only explanations, and safe eject from a native Swift menu bar app
-- **Planned (Phase 3):** Guarded explicit opt-in NTFS read/write behind `NTFSVolumeInspector` safety gates after dedicated test-drive & Windows `chkdsk` validation
-- **Planned (Phase 5):** Linux `ext2/3/4` (and evaluating `btrfs`/`XFS`); HFS+ is already handled natively by macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility
+- **Implemented (Phase 2b):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` (`UnboundFSCore.MountBackend`), and live macOS 15 Apple Silicon read-only disposable-image CI verification
+- **Implemented (Phase 2c):** Native macOS SwiftUI + AppKit Menu Bar App (`UnboundFS.app`) styled with approved **Shear (Silver & Ember)** tokens/icons, live Disk Arbitration external NTFS drive monitor, plain-language read-only safety diagnostics, disposable image inspector, Open in Finder, and Safe Eject
+- **Planned (Phase 3):** Physical drive unmount/remount flow, explicit per-volume opt-in NTFS read/write behind `NTFSVolumeInspector` safety gates, automated Windows `chkdsk` cross-OS CI, and dedicated physical USB validation
+- **Planned (Phase 4–5):** Standalone `.dmg` pre-release packaging, optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
 
 ## Commitments
 
@@ -49,32 +48,25 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 | 0 — Visual identity | **Done.** Owner-approved **Shear (Silver & Ember)** in [`design/brand/`](design/brand/). |
 | 1 — Technical feasibility | **Done.** See [`docs/research/phase-1-feasibility.md`](docs/research/phase-1-feasibility.md) and [`docs/architecture/ADR-001-backend-and-safety.md`](docs/architecture/ADR-001-backend-and-safety.md). |
 | 2a — Core scaffold & read-only inspector | **Done.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
-| 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Implemented.** See [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md), `OpenMacFUSEBackend`, and `scripts/build-openmacfuse-ntfs3g.sh`. |
-| 2c–3 — Menu bar app & guarded opt-in writes | Not started; gated on Phase 2b validation. |
+| 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Done.** Live-verified on macOS 15 Apple Silicon CI ([`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md)). |
+| 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Implemented.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
+| 3–4 — Guarded opt-in NTFS writes & `.dmg` release | Not started; gated on Phase 2c review and Windows `chkdsk` + dedicated USB validation. |
 
-## Phase 2a & 2b CLI tools
-
-`unboundfs-inspect` opens a disposable raw NTFS partition image strictly read-only (`O_RDONLY`), verifies
-structural bounds, and reports whether the volume is eligible for explicit opt-in read/write, forced
-read-only, or refused:
+## Building & running (Phase 2a–2c)
 
 ```sh
 swift build
 swift test
 
-# Inspect a disposable NTFS disk image (never touches physical drives)
-.build/debug/unboundfs-inspect /path/to/disposable-ntfs.img
+# Inspect a disposable NTFS disk image (strictly read-only O_RDONLY)
 .build/debug/unboundfs-inspect /path/to/disposable-ntfs.img --json
+
+# Package native macOS Menu Bar App bundle (macOS 14+ / Apple Silicon)
+./scripts/package-app-bundle.sh .build/UnboundFS.app
+open .build/UnboundFS.app
 ```
 
-Exit codes:
-- `0` — `eligibleForReadWrite` (still defaults to `readOnly` until explicit user opt-in)
-- `10` — `forcedReadOnly` (dirty `$Volume`, active `hiberfil.sys`, unclean `$LogFile`, or corrupted metadata)
-- `20` — `refused` (BitLocker `-FVE-FS-`, non-NTFS, truncated/invalid boot sector, or unreadable file)
-- `2` — invalid CLI arguments
-
-For Phase 2b read-only mounting of disposable NTFS images on macOS via statically linked `OpenMacFUSE` +
-`ntfs-3g 2026.11.30`, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
+For Phase 2b static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build and disposable-image read-only mount instructions, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
 
 ## Brand
 

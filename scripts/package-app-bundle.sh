@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Assembles a standalone macOS UnboundFS.app bundle from the Swift release build,
+# approved Shear brand assets (AppIcon.icns + UnboundFSMenubarTemplate), and
+# optionally the statically linked OpenMacFUSE + ntfs-3g 2026.11.30 binary.
+
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "Error: package-app-bundle.sh targets macOS (Darwin) only." >&2
+    exit 1
+fi
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+APP_BUNDLE="${1:-$REPO_ROOT/.build/UnboundFS.app}"
+NTFS3G_STAGE="${2:-$REPO_ROOT/.build/openmacfuse-ntfs3g}"
+VERSION="${UNBOUNDFS_VERSION:-0.1.0-phase2c}"
+
+echo "==> [1/5] Building release UnboundFS macOS menu bar binary..."
+swift build --package-path "$REPO_ROOT" -c release --product UnboundFS
+BIN_PATH="$(swift build --package-path "$REPO_ROOT" -c release --show-bin-path)/UnboundFS"
+
+if [[ ! -x "$BIN_PATH" ]]; then
+    echo "FAIL: built executable missing at $BIN_PATH" >&2
+    exit 1
+fi
+
+echo "==> [2/5] Validating approved Shear AppIcon.icns with macOS iconutil..."
+ICONSET_TMP="$(mktemp -d /tmp/unboundfs-iconutil-check.XXXXXX)/AppIcon.iconset"
+iconutil -c iconset -o "$ICONSET_TMP" "$REPO_ROOT/design/brand/app-icon/AppIcon.icns"
+ICON_COUNT="$(ls -1 "$ICONSET_TMP"/*.png | wc -l | tr -d ' ')"
+echo "    iconutil extracted $ICON_COUNT PNG representations from AppIcon.icns"
+rm -rf "$(dirname "$ICONSET_TMP")"
+if [[ "$ICON_COUNT" -lt 8 ]]; then
+    echo "FAIL: expected at least 8 icon representations in AppIcon.icns" >&2
+    exit 1
+fi
+
+echo "==> [3/5] Assembling $APP_BUNDLE..."
+rm -rf "$APP_BUNDLE"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/licenses"
+
+cp -f "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/UnboundFS"
+chmod +x "$APP_BUNDLE/Contents/MacOS/UnboundFS"
+
+# Preserve approved Shear visual assets byte-for-byte
+cp -f "$REPO_ROOT/design/brand/app-icon/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate.png"
+cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate@2x.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate@2x.png"
+cp -f "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/licenses/UNBOUNDFS-GPL-2.0.txt"
+
+# Bundle statically linked OpenMacFUSE + ntfs-3g if already built
+if [[ -x "$NTFS3G_STAGE/bin/ntfs-3g" ]]; then
+    mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+    cp -f "$NTFS3G_STAGE/bin/ntfs-3g" "$APP_BUNDLE/Contents/Resources/bin/ntfs-3g"
+    chmod +x "$APP_BUNDLE/Contents/Resources/bin/ntfs-3g"
+    if [[ -d "$NTFS3G_STAGE/licenses" ]]; then
+        cp -f "$NTFS3G_STAGE/licenses/"* "$APP_BUNDLE/Contents/Resources/licenses/"
+    fi
+    echo "    Bundled OpenMacFUSE + ntfs-3g binary and upstream licenses."
+fi
+
+cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>UnboundFS</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>io.github.ish4ra.UnboundFS</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>UnboundFS</string>
+    <key>CFBundleDisplayName</key>
+    <string>UnboundFS</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Ishara Lakshan. Licensed under GNU GPL v2.0 or later.</string>
+</dict>
+</plist>
+EOF
+
+echo "==> [4/5] Linting Info.plist..."
+plutil -lint "$APP_BUNDLE/Contents/Info.plist"
+
+echo "==> [5/5] Ad-hoc signing and verifying bundle..."
+codesign --force --deep --sign - "$APP_BUNDLE"
+codesign --verify --deep --strict "$APP_BUNDLE"
+
+echo "==> Packaged UnboundFS.app successfully at $APP_BUNDLE"

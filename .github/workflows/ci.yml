@@ -49,7 +49,7 @@ jobs:
           retention-days: 1
 
   macos-swift-and-openmacfuse-spike:
-    name: macOS 15 (Apple Silicon) Swift Tests & OpenMacFUSE Read-Only Spike
+    name: macOS 15 (Apple Silicon) Swift Tests, OpenMacFUSE Spike & App Bundle
     runs-on: macos-15
     needs: linux-swift-and-disposable-ntfs
     steps:
@@ -62,7 +62,7 @@ jobs:
           uname -m
           swift --version
 
-      - name: Build Swift package
+      - name: Build Swift package (including native macOS UnboundFS menu bar app)
         run: swift build
 
       - name: Run Swift unit tests
@@ -99,3 +99,16 @@ jobs:
             .build/debug/unboundfs-mount-spike \
             .build/openmacfuse-ntfs3g/bin/ntfs-3g \
             /tmp/unboundfs-ci-images
+
+      - name: Package and verify UnboundFS.app bundle (iconutil, plutil, ad-hoc codesign)
+        run: |
+          chmod +x scripts/package-app-bundle.sh
+          ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
+          ditto -c -k --sequesterRsrc --keepParent .build/UnboundFS.app /tmp/UnboundFS-macOS-arm64-Phase2c.zip
+
+      - name: Upload Phase 2c UnboundFS.app artifact (read-only companion preview)
+        uses: actions/upload-artifact@v4
+        with:
+          name: UnboundFS-macOS-arm64-Phase2c
+          path: /tmp/UnboundFS-macOS-arm64-Phase2c.zip
+          retention-days: 7

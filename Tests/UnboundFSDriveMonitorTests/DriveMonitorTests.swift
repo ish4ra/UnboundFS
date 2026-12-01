@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import Foundation
+import XCTest
+import UnboundFSCore
+import UnboundFSDriveMonitor
+
+final class DriveMonitorTests: XCTestCase {
+    func testParserDetectsExternalNTFSPartition() {
+        let desc = DiskArbitrationDescription(
+            bsdName: "disk4s1",
+            volumeName: "WINDOWS_SSD",
+            volumeKind: "ntfs",
+            mountPath: "/Volumes/WINDOWS_SSD",
+            mediaSize: 500_000_000_000,
+            availableBytes: 120_000_000_000,
+            isInternal: false,
+            isRemovable: true,
+            isWritable: true,
+            isWholeDisk: false
+        )
+
+        let drive = DiskArbitrationDescriptionParser.parseExternalNTFSDrive(from: desc)
+        XCTAssertNotNil(drive)
+        XCTAssertEqual(drive?.id, "disk4s1")
+        XCTAssertEqual(drive?.wholeDiskBSDName, "disk4")
+        XCTAssertEqual(drive?.volumeName, "WINDOWS_SSD")
+        XCTAssertEqual(drive?.mountPoint, "/Volumes/WINDOWS_SSD")
+        XCTAssertEqual(drive?.rawDevicePath, "/dev/rdisk4s1")
+        XCTAssertTrue(drive?.isNTFS == true)
+        XCTAssertTrue(drive?.isMounted == true)
+    }
+
+    func testParserExcludesInternalDisksWholeDisksAndNonNTFS() {
+        let internalNTFS = DiskArbitrationDescription(
+            bsdName: "disk0s4",
+            volumeName: "BOOTCAMP",
+            volumeKind: "ntfs",
+            mountPath: "/Volumes/BOOTCAMP",
+            mediaSize: 100_000_000_000,
+            isInternal: true,
+            isRemovable: false,
+            isWritable: true,
+            isWholeDisk: false
+        )
+        XCTAssertNil(DiskArbitrationDescriptionParser.parseExternalNTFSDrive(from: internalNTFS))
+
+        let wholeDisk = DiskArbitrationDescription(
+            bsdName: "disk4",
+            volumeName: nil,
+            volumeKind: "ntfs",
+            mountPath: nil,
+            mediaSize: 500_000_000_000,
+            isInternal: false,
+            isRemovable: true,
+            isWritable: true,
+            isWholeDisk: true
+        )
+        XCTAssertNil(DiskArbitrationDescriptionParser.parseExternalNTFSDrive(from: wholeDisk))
+
+        let externalAPFS = DiskArbitrationDescription(
+            bsdName: "disk5s1",
+            volumeName: "Backup",
+            volumeKind: "apfs",
+            mountPath: "/Volumes/Backup",
+            mediaSize: 500_000_000_000,
+            isInternal: false,
+            isRemovable: true,
+            isWritable: true,
+            isWholeDisk: false
+        )
+        XCTAssertNil(DiskArbitrationDescriptionParser.parseExternalNTFSDrive(from: externalAPFS))
+    }
+
+    func testParserUsesFallbackNameWhenVolumeLabelEmpty() {
+        let desc = DiskArbitrationDescription(
+            bsdName: "disk6s2",
+            volumeName: "   ",
+            volumeKind: "NTFS",
+            mountPath: nil,
+            mediaSize: 64_000_000_000,
+            isInternal: false,
+            isRemovable: true,
+            isWritable: true,
+            isWholeDisk: false
+        )
+
+        let drive = DiskArbitrationDescriptionParser.parseExternalNTFSDrive(from: desc)
+        XCTAssertEqual(drive?.volumeName, "NTFS Volume (disk6s2)")
+        XCTAssertEqual(drive?.wholeDiskBSDName, "disk6")
+        XCTAssertFalse(drive?.isMounted == true)
+    }
+
+    func testDiagnosticsPresenterExplainsAllSafetyVerdicts() {
+        let cleanReport = VolumeSafetyReport(
+            targetPath: "/tmp/clean.img",
+            imageSizeBytes: 16_777_216,
+            filesystem: .ntfs,
+            verdict: .eligibleForReadWrite,
+            reasons: [],
+            metadata: nil
+        )
+        let cleanSummary = DriveDiagnosticsPresenter.summarize(report: cleanReport)
+        XCTAssertEqual(cleanSummary.badge, .readyReadOnly)
+        XCTAssertTrue(cleanSummary.headline.contains("safety checks"))
+
+        let hiberReport = VolumeSafetyReport(
+            targetPath: "/tmp/hiber.img",
+            imageSizeBytes: 16_777_216,
+            filesystem: .ntfs,
+            verdict: .forcedReadOnly,
+            reasons: [SafetyReason(code: .windowsHibernated, summary: "Active hiberfil.sys", remediation: "Shut down Windows")],
+            metadata: nil
+        )
+        let hiberSummary = DriveDiagnosticsPresenter.summarize(report: hiberReport)
+        XCTAssertEqual(hiberSummary.badge, .protectedReadOnly)
+        XCTAssertTrue(hiberSummary.headline.contains("Fast Startup"))
+
+        let dirtyReport = VolumeSafetyReport(
+            targetPath: "/tmp/dirty.img",
+            imageSizeBytes: 16_777_216,
+            filesystem: .ntfs,
+            verdict: .forcedReadOnly,
+            reasons: [SafetyReason(code: .dirtyVolume, summary: "Dirty", remediation: "Run chkdsk")],
+            metadata: nil
+        )
+        let dirtySummary = DriveDiagnosticsPresenter.summarize(report: dirtyReport)
+        XCTAssertEqual(dirtySummary.badge, .protectedReadOnly)
+        XCTAssertTrue(dirtySummary.detail.contains("chkdsk"))
+
+        let bitLockerReport = VolumeSafetyReport(
+            targetPath: "/tmp/bitlocker.img",
+            imageSizeBytes: 16_777_216,
+            filesystem: .bitLocker,
+            verdict: .refused,
+            reasons: [SafetyReason(code: .bitLockerEncrypted, summary: "BitLocker", remediation: "Unlock on Windows")],
+            metadata: nil
+        )
+        let blSummary = DriveDiagnosticsPresenter.summarize(report: bitLockerReport)
+        XCTAssertEqual(blSummary.badge, .refusedEncrypted)
+        XCTAssertTrue(blSummary.badgeTitle.contains("BitLocker"))
+    }
+
+    func testByteFormatterOutputsReadableSizes() {
+        XCTAssertEqual(DriveDiagnosticsPresenter.formatByteCount(512), "512 B")
+        XCTAssertEqual(DriveDiagnosticsPresenter.formatByteCount(16_000_000), "16.0 MB")
+        XCTAssertEqual(DriveDiagnosticsPresenter.formatByteCount(500_000_000_000), "500.0 GB")
+    }
+}
