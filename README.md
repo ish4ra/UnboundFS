@@ -8,9 +8,11 @@
 <p align="center"><b>A free and open-source macOS utility for using Windows and Linux drives on a Mac.</b></p>
 
 > [!IMPORTANT]
-> **UnboundFS is in early pre-release testing (Phase 3a — Guarded Opt-In Read/Write).** No stable release
-> exists yet, and physical USB drive testing is still pending on owner hardware. Always back up important
-> data before enabling experimental write mode on any drive.
+> **UnboundFS is in pre-release testing (Phase 4 — Standalone DMG Packaging Ready; Pending Physical USB
+> Sign-Off).** All cross-OS CI checks pass (`ubuntu-latest`, `macos-15` Apple Silicon live R/O + R/W +
+> `.dmg`, Linux `ntfs3`, and Microsoft Windows `chkdsk` exit 0), while physical-drive testing on owner
+> Apple Silicon hardware is still pending before tagging `v0.1.0-alpha.1`. Always back up important data
+> before enabling write mode.
 
 ## Vision
 
@@ -24,8 +26,9 @@ requiring a paid Apple Developer membership.
 - **Implemented (Phase 2a):** Strictly read-only (`O_RDONLY`) pre-mount NTFS safety inspector (`NTFSVolumeInspector`) and `unboundfs-inspect` CLI detecting BitLocker (`-FVE-FS-`), dirty `$Volume` flags, unclean `$LogFile` journals, active `hiberfil.sys` Windows Fast Startup/hibernation, and truncated/malformed headers
 - **Implemented (Phase 2b):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` (`UnboundFSCore.MountBackend`), and live macOS 15 Apple Silicon read-only disposable-image CI verification
 - **Implemented (Phase 2c):** Native macOS SwiftUI + AppKit Menu Bar App (`UnboundFS.app`) styled with approved **Shear (Silver & Ember)** tokens/icons, live Disk Arbitration external NTFS drive monitor, plain-language read-only safety diagnostics, disposable image inspector, Open in Finder, and Safe Eject
-- **Implemented (Phase 3a — CI-verified on disposable images; physical USB test pending):** Guarded explicit opt-in NTFS Read/Write via `PhysicalMountCoordinator` + bundled `unboundfs-privileged-mount.sh` (strict `disk0` block, mandatory pre-mount `O_RDONLY` inspection, `windows_names`, Unicode NFC, Switch to Read-Only, Safe Eject) + cross-OS CI verification with **Microsoft Windows `chkdsk`** and **Linux kernel `ntfs3`**
-- **Planned (Phase 4–5):** Standalone `.dmg` pre-release packaging after physical USB validation, optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
+- **Implemented (Phase 3a):** Guarded explicit opt-in NTFS Read/Write via `PhysicalMountCoordinator` + bundled `unboundfs-privileged-mount.sh` (strict `disk0` block, mandatory pre-mount `O_RDONLY` inspection, `windows_names`, Unicode NFC, Switch to Read-Only, Safe Eject) + cross-OS CI verification with **Microsoft Windows `chkdsk`** and **Linux kernel `ntfs3`**
+- **Implemented (Phase 4):** Standalone compressed `.dmg` installer packager (`scripts/create-dmg.sh` + SHA-256), in-app Setup & Safety Guide, and manual draft-release workflow (`.github/workflows/release-dmg.yml`)
+- **Planned (Phase 5):** Optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
 
 ## Commitments
 
@@ -50,24 +53,28 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 | 2a — Core scaffold & read-only inspector | **Done.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
 | 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Done.** Live-verified on macOS 15 Apple Silicon CI ([`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md)). |
 | 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Done.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
-| 3a — Guarded opt-in Read/Write & Cross-OS CI | **Implemented.** Physical drive unmount/remount flow, `Enable R/W` confirmation UI, and automated macOS → Windows `chkdsk` + Linux `ntfs3` CI. |
-| 3b–4 — Owner M1 physical USB test & `.dmg` release | Pending owner hardware test on a dedicated empty NTFS USB drive before first public pre-release. |
+| 3a — Guarded opt-in Read/Write & Cross-OS CI | **Done (CI-verified).** Physical drive unmount/remount flow, `Enable R/W` UI, Linux `ntfs3` & Microsoft Windows `chkdsk` pass. |
+| 4 — Standalone `.dmg` installer & Setup Guide | **Implemented.** Verified UDZO `.dmg` + SHA-256 packager, in-app Setup Guide, and manual draft-release workflow. Pending owner M1 physical-USB verification before first public pre-release tag. |
 
-## Building & running (Phase 2a–2c)
+## Installation & building (macOS Apple Silicon)
+
+1. Open the `UnboundFS-*.dmg` disk image and drag **`UnboundFS.app`** into **`Applications`**.
+2. **First launch on macOS 15 Sequoia:** Because UnboundFS is free open-source software distributed without a paid Apple Developer membership, approve first launch once in **System Settings → Privacy & Security → Open Anyway**.
+3. Plug in an external Windows NTFS drive, click the **UnboundFS** menu bar icon, and choose **Enable R/W** when you need write access (enter your macOS administrator password and allow *"network volumes"* once). Always click **Eject** or **Read-Only** before unplugging.
+
+Build from source on macOS:
 
 ```sh
 swift build
 swift test
 
-# Inspect a disposable NTFS disk image (strictly read-only O_RDONLY)
-.build/debug/unboundfs-inspect /path/to/disposable-ntfs.img --json
-
-# Package native macOS Menu Bar App bundle (macOS 14+ / Apple Silicon)
-./scripts/package-app-bundle.sh .build/UnboundFS.app
-open .build/UnboundFS.app
+# Build statically linked OpenMacFUSE + ntfs-3g 2026.11.30, UnboundFS.app, and standalone DMG
+./scripts/build-openmacfuse-ntfs3g.sh .build/openmacfuse-ntfs3g
+./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
+./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.1.0-alpha.1
 ```
 
-For Phase 2b static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build and disposable-image read-only mount instructions, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
+For technical details on the static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
 
 ## Brand
 

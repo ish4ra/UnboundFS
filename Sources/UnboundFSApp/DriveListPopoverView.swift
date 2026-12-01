@@ -7,39 +7,48 @@ import UnboundFSDriveMonitor
 
 struct DriveListPopoverView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
+    @State private var showingSetupGuide = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerView
 
-            if let error = viewModel.errorBanner {
-                bannerView(text: error, isError: true) {
-                    viewModel.errorBanner = nil
+            if !showingSetupGuide {
+                if let error = viewModel.errorBanner {
+                    bannerView(text: error, isError: true) {
+                        viewModel.errorBanner = nil
+                    }
+                } else if let status = viewModel.statusBanner {
+                    bannerView(text: status, isError: false) {
+                        viewModel.statusBanner = nil
+                    }
                 }
-            } else if let status = viewModel.statusBanner {
-                bannerView(text: status, isError: false) {
-                    viewModel.statusBanner = nil
-                }
-            }
 
-            if let pendingDrive = viewModel.pendingReadWriteConfirmationDrive {
-                readWriteConfirmationCard(for: pendingDrive)
+                if let pendingDrive = viewModel.pendingReadWriteConfirmationDrive {
+                    readWriteConfirmationCard(for: pendingDrive)
+                }
             }
 
             Divider()
                 .overlay(ShearTheme.cardStroke)
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    if viewModel.drives.isEmpty {
-                        emptyDrivesCard
-                    } else {
-                        ForEach(viewModel.drives) { drive in
-                            driveCard(drive)
-                        }
+                if showingSetupGuide {
+                    SetupGuideView {
+                        showingSetupGuide = false
                     }
+                } else {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if viewModel.drives.isEmpty {
+                            emptyDrivesCard
+                        } else {
+                            ForEach(viewModel.drives) { drive in
+                                driveCard(drive)
+                            }
+                        }
 
-                    disposableInspectorSection
+                        disposableInspectorSection
+                    }
                 }
             }
             .frame(maxHeight: 380)
@@ -77,6 +86,19 @@ struct DriveListPopoverView: View {
             }
 
             Spacer()
+
+            Button {
+                showingSetupGuide.toggle()
+            } label: {
+                Image(systemName: showingSetupGuide ? "xmark" : "questionmark")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(showingSetupGuide ? ShearTheme.ember : ShearTheme.silver)
+                    .frame(width: 26, height: 26)
+                    .background(ShearTheme.graphite)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help("Setup, Gatekeeper & Safety Guide")
 
             Button {
                 viewModel.refresh()

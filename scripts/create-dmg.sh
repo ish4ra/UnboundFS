@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Creates a compressed, verified standalone macOS installer DMG for UnboundFS.app
+# with an Applications drag-install symlink, concise Gatekeeper/safety install note,
+# preserved GPL/MIT license notices, and a SHA-256 checksum file.
+
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "Error: create-dmg.sh targets macOS (Darwin) only." >&2
+    exit 1
+fi
+
+APP_BUNDLE="${1:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
+OUT_DIR="${2:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
+VERSION="${3:-0.1.0-alpha.1}"
+ARCH="$(uname -m)"
+
+if [[ ! -d "$APP_BUNDLE" ]]; then
+    echo "FAIL: app bundle not found at $APP_BUNDLE" >&2
+    exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
+
+DMG_NAME="UnboundFS-${VERSION}-macOS-${ARCH}.dmg"
+DMG_PATH="${OUT_DIR}/${DMG_NAME}"
+SHA_PATH="${DMG_PATH}.sha256"
+
+STAGE_DIR="$(mktemp -d /tmp/unboundfs-dmg-stage.XXXXXX)"
+cleanup() {
+    rm -rf "$STAGE_DIR"
+}
+trap cleanup EXIT
+
+echo "==> [1/4] Staging DMG contents in $STAGE_DIR..."
+cp -R "$APP_BUNDLE" "$STAGE_DIR/UnboundFS.app"
+ln -s /Applications "$STAGE_DIR/Applications"
+
+if [[ -d "$APP_BUNDLE/Contents/Resources/licenses" ]]; then
+    mkdir -p "$STAGE_DIR/LICENSES"
+    cp -f "$APP_BUNDLE/Contents/Resources/licenses/"* "$STAGE_DIR/LICENSES/"
+fi
+
+cat > "$STAGE_DIR/INSTALL.txt" <<EOF
+UnboundFS ${VERSION} — Storage without boundaries.
+==================================================
+
+1. Drag UnboundFS.app into the Applications folder.
+
+2. First Launch on macOS 15 Sequoia (No Paid Apple Developer Certificate):
+   - Open UnboundFS from Applications.
+   - If macOS Gatekeeper blocks the unsigned/ad-hoc build, open:
+     System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+   - UnboundFS appears as a monochrome Shear icon in your macOS menu bar.
+
+3. Using an External Windows NTFS Drive:
+   - Plug in your NTFS drive; macOS mounts it Read-Only by default.
+   - Click the UnboundFS menu bar icon -> "Enable R/W" -> confirm.
+   - UnboundFS inspects the drive strictly read-only first (blocking Windows
+     Fast Startup / hiberfil.sys, dirty volumes, unclean journals, or BitLocker).
+   - Enter your macOS administrator password (and allow "network volumes" once).
+   - Always click "Eject" or "Read-Only" in UnboundFS before unplugging the drive.
+
+4. Safety & License:
+   - Pre-release software: always keep backups of important data.
+   - Licensed under GNU GPL v2.0 or later (GPL-2.0-or-later).
+   - Bundled OpenMacFUSE (MIT) and ntfs-3g 2026.11.30 (GPL-2.0-or-later)
+     notices are included in the LICENSES folder.
+EOF
+
+echo "==> [2/4] Creating compressed UDZO DMG at $DMG_PATH..."
+rm -f "$DMG_PATH" "$SHA_PATH"
+hdiutil create \
+    -volname "UnboundFS ${VERSION}" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    -imagekey zlib-level=9 \
+    "$DMG_PATH"
+
+echo "==> [3/4] Verifying DMG integrity (hdiutil verify)..."
+hdiutil verify "$DMG_PATH"
+
+echo "==> [4/4] Generating and verifying SHA-256 checksum..."
+(
+    cd "$OUT_DIR"
+    shasum -a 256 "$DMG_NAME" > "$SHA_PATH"
+    shasum -a 256 -c "$SHA_PATH"
+)
+
+ls -lh "$DMG_PATH" "$SHA_PATH"
+echo "==> Success! Created verified DMG: $DMG_PATH"

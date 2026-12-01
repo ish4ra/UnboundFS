@@ -119,16 +119,24 @@ jobs:
           retention-days: 1
 
       - name: Package and verify UnboundFS.app bundle (iconutil, plutil, ad-hoc codesign)
+        env:
+          UNBOUNDFS_VERSION: "0.1.0-alpha.1"
         run: |
           chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
           ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
-          ditto -c -k --sequesterRsrc --keepParent .build/UnboundFS.app /tmp/UnboundFS-macOS-arm64-Phase3a.zip
 
-      - name: Upload Phase 3a UnboundFS.app artifact
+      - name: Build and verify standalone macOS DMG installer (hdiutil verify + SHA-256)
+        run: |
+          chmod +x scripts/create-dmg.sh
+          ./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.1.0-alpha.1
+
+      - name: Upload verified macOS Apple Silicon DMG + SHA-256 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UnboundFS-macOS-arm64-Phase3a
-          path: /tmp/UnboundFS-macOS-arm64-Phase3a.zip
+          name: UnboundFS-macOS-arm64-DMG
+          path: |
+            .build/dist/*.dmg
+            .build/dist/*.dmg.sha256
           retention-days: 7
 
   linux-ntfs3-readback:
