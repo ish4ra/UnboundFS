@@ -15,17 +15,23 @@ fi
 APP_BUNDLE="${1:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
 OUT_DIR="${2:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
 VERSION="${3:-0.1.0-alpha.1}"
-ARCH="$(uname -m)"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "FAIL: app bundle not found at $APP_BUNDLE" >&2
     exit 1
 fi
 
+APP_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/UnboundFS" 2>/dev/null || uname -m)"
+if echo "$APP_ARCHS" | grep -q "arm64" && echo "$APP_ARCHS" | grep -q "x86_64"; then
+    ARCH_LABEL="universal"
+else
+    ARCH_LABEL="$(uname -m)"
+fi
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-DMG_NAME="UnboundFS-${VERSION}-macOS-${ARCH}.dmg"
+DMG_NAME="UnboundFS-${VERSION}-macOS-${ARCH_LABEL}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 SHA_PATH="${DMG_PATH}.sha256"
 

@@ -56,9 +56,9 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 | 3a — Guarded opt-in Read/Write & Cross-OS CI | **Done (CI-verified).** Physical drive unmount/remount flow, `Enable R/W` UI, Linux `ntfs3` & Microsoft Windows `chkdsk` pass. |
 | 4 — Standalone `.dmg`, In-App Updater & Diagnostics | **Implemented.** Verified UDZO `.dmg` + SHA-256 packager, Stable/Beta SHA-256 in-app self-updater, Launch at Login, Safe-Quit guard, 1-click Diagnostics export, and Setup Guide. Ready for owner M1 physical-USB verification. |
 
-## Installation & building (macOS Apple Silicon)
+## Installation & building (Universal: Apple Silicon & Intel)
 
-1. Open the `UnboundFS-*.dmg` disk image and drag **`UnboundFS.app`** into **`Applications`**.
+1. Open the `UnboundFS-*-macOS-universal.dmg` disk image and drag **`UnboundFS.app`** into **`Applications`**.
 2. **First launch on macOS 15 Sequoia:** Because UnboundFS is free open-source software distributed without a paid Apple Developer membership, approve first launch once in **System Settings → Privacy & Security → Open Anyway**.
 3. Plug in an external Windows NTFS drive, click the **UnboundFS** menu bar icon, and choose **Enable R/W** when you need write access (enter your macOS administrator password and allow *"network volumes"* once). Always click **Eject** or **Read-Only** before unplugging.
 
