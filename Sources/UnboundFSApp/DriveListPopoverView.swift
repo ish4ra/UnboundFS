@@ -5,15 +5,21 @@ import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
 
+private enum PopoverTab {
+    case drives
+    case settings
+    case guide
+}
+
 struct DriveListPopoverView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
-    @State private var showingSetupGuide = false
+    @State private var activeTab: PopoverTab = .drives
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             headerView
 
-            if !showingSetupGuide {
+            if activeTab == .drives {
                 if let error = viewModel.errorBanner {
                     bannerView(text: error, isError: true) {
                         viewModel.errorBanner = nil
@@ -22,6 +28,14 @@ struct DriveListPopoverView: View {
                     bannerView(text: status, isError: false) {
                         viewModel.statusBanner = nil
                     }
+                }
+
+                if case .updateAvailable(let update) = viewModel.updateState {
+                    updateAvailableInlineBanner(update)
+                }
+
+                if viewModel.pendingQuitConfirmation {
+                    quitConfirmationCard
                 }
 
                 if let pendingDrive = viewModel.pendingReadWriteConfirmationDrive {
@@ -33,11 +47,16 @@ struct DriveListPopoverView: View {
                 .overlay(ShearTheme.cardStroke)
 
             ScrollView {
-                if showingSetupGuide {
+                switch activeTab {
+                case .guide:
                     SetupGuideView {
-                        showingSetupGuide = false
+                        activeTab = .drives
                     }
-                } else {
+                case .settings:
+                    SettingsAndDiagnosticsView(viewModel: viewModel) {
+                        activeTab = .drives
+                    }
+                case .drives:
                     VStack(alignment: .leading, spacing: 10) {
                         if viewModel.drives.isEmpty {
                             emptyDrivesCard
@@ -51,7 +70,7 @@ struct DriveListPopoverView: View {
                     }
                 }
             }
-            .frame(maxHeight: 380)
+            .frame(maxHeight: 390)
 
             Divider()
                 .overlay(ShearTheme.cardStroke)
@@ -59,7 +78,7 @@ struct DriveListPopoverView: View {
             footerView
         }
         .padding(14)
-        .frame(width: 390)
+        .frame(width: 396)
         .background(ShearTheme.ink)
         .foregroundStyle(ShearTheme.paper)
         .preferredColorScheme(.dark)
@@ -68,7 +87,7 @@ struct DriveListPopoverView: View {
     // MARK: - Header
 
     private var headerView: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 0) {
                     Text("UNBOUND")
@@ -80,7 +99,7 @@ struct DriveListPopoverView: View {
                         .tracking(1.4)
                         .foregroundStyle(ShearTheme.ember)
                 }
-                Text("Guarded NTFS Access · OpenMacFUSE")
+                Text("v\(InAppUpdater.currentAppVersionString) · OpenMacFUSE")
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.steel)
             }
@@ -88,11 +107,33 @@ struct DriveListPopoverView: View {
             Spacer()
 
             Button {
-                showingSetupGuide.toggle()
+                activeTab = (activeTab == .settings) ? .drives : .settings
             } label: {
-                Image(systemName: showingSetupGuide ? "xmark" : "questionmark")
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: activeTab == .settings ? "xmark" : "gearshape.fill")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(activeTab == .settings ? ShearTheme.ember : ShearTheme.silver)
+                        .frame(width: 26, height: 26)
+                        .background(ShearTheme.graphite)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                    if viewModel.hasAvailableUpdate && activeTab != .settings {
+                        Circle()
+                            .fill(ShearTheme.ember)
+                            .frame(width: 7, height: 7)
+                            .offset(x: 2, y: -2)
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .help("Settings, In-App Updates & Diagnostics")
+
+            Button {
+                activeTab = (activeTab == .guide) ? .drives : .guide
+            } label: {
+                Image(systemName: activeTab == .guide ? "xmark" : "questionmark")
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(showingSetupGuide ? ShearTheme.ember : ShearTheme.silver)
+                    .foregroundStyle(activeTab == .guide ? ShearTheme.ember : ShearTheme.silver)
                     .frame(width: 26, height: 26)
                     .background(ShearTheme.graphite)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -113,6 +154,99 @@ struct DriveListPopoverView: View {
             .buttonStyle(.plain)
             .help("Refresh external NTFS drives")
         }
+    }
+
+    // MARK: - Inline Update Banner & Safe Quit Card
+
+    private func updateAvailableInlineBanner(_ update: AvailableUpdate) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "arrow.down.circle.fill")
+                .foregroundStyle(ShearTheme.ember)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Update \(update.tagName) available")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Text("SHA-256 verified \(viewModel.updateChannel.displayName) release")
+                    .font(.system(size: 10.2))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            Spacer()
+            Button("Update") {
+                activeTab = .settings
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(ShearTheme.ember)
+            .foregroundStyle(ShearTheme.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .buttonStyle(.plain)
+        }
+        .padding(8)
+        .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private var quitConfirmationCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Active Read/Write Drive(s) Mounted")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+            }
+            Text("Switching back to Read-Only flushes all writes cleanly before quitting UnboundFS.")
+                .font(.system(size: 10.8))
+                .foregroundStyle(ShearTheme.silver)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                Button("Cancel") {
+                    viewModel.pendingQuitConfirmation = false
+                }
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Read-Only & Quit") {
+                    viewModel.switchAllToReadOnlyAndQuit()
+                }
+                .font(.system(size: 11, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.ember)
+                .foregroundStyle(ShearTheme.ink)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Quit Anyway") {
+                    viewModel.forceQuitKeepingMounts()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.steel)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.55), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     // MARK: - Explicit Read/Write Opt-In Confirmation
@@ -484,7 +618,8 @@ struct DriveListPopoverView: View {
                 .foregroundStyle(ShearTheme.steel)
             Spacer()
             Button("Quit") {
-                viewModel.quitApp()
+                activeTab = .drives
+                viewModel.requestQuit()
             }
             .font(.system(size: 11.5, weight: .medium))
             .foregroundStyle(ShearTheme.silver)
