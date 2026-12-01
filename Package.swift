@@ -17,9 +17,17 @@ let package = Package(
             name: "NTFSVolumeInspector",
             targets: ["NTFSVolumeInspector"]
         ),
+        .library(
+            name: "OpenMacFUSEBackend",
+            targets: ["OpenMacFUSEBackend"]
+        ),
         .executable(
             name: "unboundfs-inspect",
             targets: ["UnboundFSInspectCLI"]
+        ),
+        .executable(
+            name: "unboundfs-mount-spike",
+            targets: ["UnboundFSMountSpikeCLI"]
         )
     ],
     targets: [
@@ -30,13 +38,25 @@ let package = Package(
             name: "NTFSVolumeInspector",
             dependencies: ["UnboundFSCore"]
         ),
+        .target(
+            name: "OpenMacFUSEBackend",
+            dependencies: ["UnboundFSCore", "NTFSVolumeInspector"]
+        ),
         .executableTarget(
             name: "UnboundFSInspectCLI",
             dependencies: ["UnboundFSCore", "NTFSVolumeInspector"]
         ),
+        .executableTarget(
+            name: "UnboundFSMountSpikeCLI",
+            dependencies: ["UnboundFSCore", "NTFSVolumeInspector", "OpenMacFUSEBackend"]
+        ),
         .testTarget(
             name: "NTFSVolumeInspectorTests",
             dependencies: ["UnboundFSCore", "NTFSVolumeInspector"]
+        ),
+        .testTarget(
+            name: "OpenMacFUSEBackendTests",
+            dependencies: ["UnboundFSCore", "NTFSVolumeInspector", "OpenMacFUSEBackend"]
         )
     ]
 )
