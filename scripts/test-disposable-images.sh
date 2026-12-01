@@ -169,11 +169,32 @@ PY
         exit 1
     fi
     rm -rf "$MNT_DIR" "$HIBER_TMP"
+
+    # 6. Clean readable NTFS image containing a known file for Phase 2b macOS OpenMacFUSE read-only mount spike
+    cp "$IMAGES_DIR/clean-4k.img" "$IMAGES_DIR/readable-ro.img"
+    HELLO_TMP="$(mktemp)"
+    printf 'UnboundFS Phase 2b read-only verification\n' > "$HELLO_TMP"
+    MNT_DIR="$(mktemp -d)"
+    if sudo mount -t ntfs3 -o loop "$IMAGES_DIR/readable-ro.img" "$MNT_DIR" 2>/dev/null; then
+        sudo cp "$HELLO_TMP" "$MNT_DIR/hello-unboundfs.txt"
+        sync
+        sudo umount "$MNT_DIR"
+    elif sudo ntfs-3g "$IMAGES_DIR/readable-ro.img" "$MNT_DIR" 2>/dev/null; then
+        sudo cp "$HELLO_TMP" "$MNT_DIR/hello-unboundfs.txt"
+        sync
+        sudo umount "$MNT_DIR"
+    else
+        echo "FAIL: unable to populate hello-unboundfs.txt on readable-ro.img"
+        rm -rf "$MNT_DIR" "$HELLO_TMP"
+        exit 1
+    fi
+    rm -rf "$MNT_DIR" "$HELLO_TMP"
 fi
 
 echo "Running unboundfs-inspect verification suite ..."
 assert_inspect "$IMAGES_DIR/clean-4k.img" 0 "eligibleForReadWrite" "" "4096"
 assert_inspect "$IMAGES_DIR/clean-64k.img" 0 "eligibleForReadWrite" "" "65536"
+assert_inspect "$IMAGES_DIR/readable-ro.img" 0 "eligibleForReadWrite" "" "4096"
 assert_inspect "$IMAGES_DIR/bitlocker.img" 20 "refused" "bitLockerEncrypted" ""
 assert_inspect "$IMAGES_DIR/dirty.img" 10 "forcedReadOnly" "dirtyVolume" "4096"
 assert_inspect "$IMAGES_DIR/hiberfil.img" 10 "forcedReadOnly" "windowsHibernated" "4096"

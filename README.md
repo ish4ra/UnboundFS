@@ -8,10 +8,10 @@
 <p align="center"><b>A free and open-source macOS utility for using Windows and Linux drives on a Mac.</b></p>
 
 > [!IMPORTANT]
-> **UnboundFS is in early development (Phase 2a).** No mount driver or end-user release exists yet, and
-> nothing in this repository mounts or writes to drives today. Only the strictly read-only pre-mount safety
-> inspector (`NTFSVolumeInspector` / `unboundfs-inspect`) is implemented. Never run experimental filesystem
-> software on drives holding unbacked-up data.
+> **UnboundFS is in early development (Phase 2b — read-only spike).** No end-user release or write mode
+> exists yet. Only the strictly read-only pre-mount safety inspector (`NTFSVolumeInspector`) and a
+> disposable-image read-only `OpenMacFUSE` + `ntfs-3g` spike (`OpenMacFUSEBackend`) are implemented.
+> Never run experimental filesystem software on drives holding unbacked-up data.
 
 ## Vision
 
@@ -23,8 +23,9 @@ requiring a paid Apple Developer membership.
 ## Goals (planned, not yet implemented unless marked below)
 
 - **Implemented (Phase 2a):** Strictly read-only (`O_RDONLY`) pre-mount NTFS safety inspector (`NTFSVolumeInspector`) and `unboundfs-inspect` CLI detecting BitLocker (`-FVE-FS-`), dirty `$Volume` flags, unclean `$LogFile` journals, active `hiberfil.sys` Windows Fast Startup/hibernation, and truncated/malformed headers
-- **Planned (Phase 2b–3):** Guarded NTFS read/write via **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** behind a backend-agnostic core (keeping Apple FSKit pluggable as an optional future backend)
+- **Implemented (Phase 2b — read-only spike):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` conforming to `UnboundFSCore.MountBackend` with read-only & disposable-image guardrails, and `unboundfs-mount-spike` CLI
 - **Planned (Phase 2c):** Drive detection, mounting, unmounting, plain-language read-only explanations, and safe eject from a native Swift menu bar app
+- **Planned (Phase 3):** Guarded explicit opt-in NTFS read/write behind `NTFSVolumeInspector` safety gates after dedicated test-drive & Windows `chkdsk` validation
 - **Planned (Phase 5):** Linux `ext2/3/4` (and evaluating `btrfs`/`XFS`); HFS+ is already handled natively by macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility
 
 ## Commitments
@@ -47,10 +48,11 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 |---|---|
 | 0 — Visual identity | **Done.** Owner-approved **Shear (Silver & Ember)** in [`design/brand/`](design/brand/). |
 | 1 — Technical feasibility | **Done.** See [`docs/research/phase-1-feasibility.md`](docs/research/phase-1-feasibility.md) and [`docs/architecture/ADR-001-backend-and-safety.md`](docs/architecture/ADR-001-backend-and-safety.md). |
-| 2a — Core scaffold & read-only inspector | **Implemented.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
-| 2b–3 — Backend spike, menu bar app & guarded writes | Not started; gated on Phase 2a review and disposable `hdiutil` image validation. |
+| 2a — Core scaffold & read-only inspector | **Done.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
+| 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Implemented.** See [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md), `OpenMacFUSEBackend`, and `scripts/build-openmacfuse-ntfs3g.sh`. |
+| 2c–3 — Menu bar app & guarded opt-in writes | Not started; gated on Phase 2b validation. |
 
-## Phase 2a: Read-only NTFS safety inspector CLI
+## Phase 2a & 2b CLI tools
 
 `unboundfs-inspect` opens a disposable raw NTFS partition image strictly read-only (`O_RDONLY`), verifies
 structural bounds, and reports whether the volume is eligible for explicit opt-in read/write, forced
@@ -70,6 +72,9 @@ Exit codes:
 - `10` — `forcedReadOnly` (dirty `$Volume`, active `hiberfil.sys`, unclean `$LogFile`, or corrupted metadata)
 - `20` — `refused` (BitLocker `-FVE-FS-`, non-NTFS, truncated/invalid boot sector, or unreadable file)
 - `2` — invalid CLI arguments
+
+For Phase 2b read-only mounting of disposable NTFS images on macOS via statically linked `OpenMacFUSE` +
+`ntfs-3g 2026.11.30`, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
 
 ## Brand
 
