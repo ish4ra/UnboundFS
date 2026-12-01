@@ -22,6 +22,10 @@ struct DriveListPopoverView: View {
                 }
             }
 
+            if let pendingDrive = viewModel.pendingReadWriteConfirmationDrive {
+                readWriteConfirmationCard(for: pendingDrive)
+            }
+
             Divider()
                 .overlay(ShearTheme.cardStroke)
 
@@ -38,7 +42,7 @@ struct DriveListPopoverView: View {
                     disposableInspectorSection
                 }
             }
-            .frame(maxHeight: 360)
+            .frame(maxHeight: 380)
 
             Divider()
                 .overlay(ShearTheme.cardStroke)
@@ -46,7 +50,7 @@ struct DriveListPopoverView: View {
             footerView
         }
         .padding(14)
-        .frame(width: 370)
+        .frame(width: 390)
         .background(ShearTheme.ink)
         .foregroundStyle(ShearTheme.paper)
         .preferredColorScheme(.dark)
@@ -67,7 +71,7 @@ struct DriveListPopoverView: View {
                         .tracking(1.4)
                         .foregroundStyle(ShearTheme.ember)
                 }
-                Text("Read-Only Companion · Phase 2c")
+                Text("Guarded NTFS Access · OpenMacFUSE")
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.steel)
             }
@@ -89,6 +93,56 @@ struct DriveListPopoverView: View {
         }
     }
 
+    // MARK: - Explicit Read/Write Opt-In Confirmation
+
+    private func readWriteConfirmationCard(for drive: DetectedDrive) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Enable Read/Write on \(drive.volumeName)?")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+            }
+
+            Text("UnboundFS will first inspect /dev/r\(drive.id) strictly read-only (blocking dirty volumes, Windows Fast Startup, or BitLocker), prompt for your macOS administrator password, and remount via OpenMacFUSE + ntfs-3g. Always back up important data before writing.")
+                .font(.system(size: 11))
+                .foregroundStyle(ShearTheme.silver)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button("Cancel") {
+                    viewModel.pendingReadWriteConfirmationDrive = nil
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Inspect & Enable R/W") {
+                    viewModel.confirmEnableReadWrite(drive)
+                }
+                .font(.system(size: 11.5, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.ember)
+                .foregroundStyle(ShearTheme.ink)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.55), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
     // MARK: - Empty State
 
     private var emptyDrivesCard: some View {
@@ -101,7 +155,7 @@ struct DriveListPopoverView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
             }
-            Text("Connect a Windows NTFS USB drive or external SSD to monitor safety status, browse read-only in Finder, and safely eject.")
+            Text("Connect a Windows NTFS USB drive or external SSD to inspect safety state, mount Read/Write on demand, browse in Finder, and safely eject.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(ShearTheme.steel)
                 .fixedSize(horizontal: false, vertical: true)
@@ -119,8 +173,16 @@ struct DriveListPopoverView: View {
     // MARK: - Drive Card
 
     private func driveCard(_ drive: DetectedDrive) -> some View {
-        let summary = DriveDiagnosticsPresenter.summarize(drive: drive)
-        let isEjecting = (viewModel.ejectingDriveID == drive.id)
+        let managedRW = viewModel.activeReadWriteMount(for: drive)
+        let effectiveReport = viewModel.effectiveSafetyReport(for: drive)
+        let summary: DriveDiagnosticsSummary = {
+            if let report = effectiveReport {
+                return DriveDiagnosticsPresenter.summarize(report: report)
+            }
+            return DriveDiagnosticsPresenter.summarize(drive: drive)
+        }()
+        let isBusy = (viewModel.busyDriveID == drive.id)
+        let hasMountPoint = (viewModel.effectiveMountPoint(for: drive) != nil)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
@@ -128,14 +190,24 @@ struct DriveListPopoverView: View {
                     Text(drive.volumeName)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.paper)
-                    Text("/dev/\(drive.id) · NTFS · \(drive.isMounted ? "Mounted" : "Unmounted")")
+                    Text("/dev/\(drive.id) · NTFS · \(managedRW != nil ? "Read/Write (OpenMacFUSE)" : (drive.isMounted ? "Read-Only (macOS)" : "Unmounted"))")
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ShearTheme.steel)
+                        .foregroundStyle(managedRW != nil ? ShearTheme.reversedEmber : ShearTheme.steel)
                 }
 
                 Spacer()
 
-                safetyBadgePill(summary)
+                if managedRW != nil {
+                    Text("Read/Write Active")
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(ShearTheme.ember.opacity(0.22))
+                        .foregroundStyle(ShearTheme.reversedEmber)
+                        .clipShape(Capsule())
+                } else {
+                    safetyBadgePill(summary)
+                }
             }
 
             if let total = drive.totalBytes, total > 0 {
@@ -143,21 +215,23 @@ struct DriveListPopoverView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(summary.headline)
+                Text(managedRW != nil ? "Mounted Read/Write via OpenMacFUSE + ntfs-3g" : summary.headline)
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(ShearTheme.silver)
-                Text(summary.detail)
+                Text(managedRW != nil
+                     ? "Path: \(managedRW!.mountPoint). Always click Safe Eject or Switch to Read-Only before unplugging."
+                     : summary.detail)
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.steel)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             HStack(spacing: 8) {
-                if drive.isMounted {
+                if hasMountPoint {
                     Button {
                         viewModel.openInFinder(drive)
                     } label: {
-                        Label("Open in Finder", systemImage: "folder")
+                        Label("Finder", systemImage: "folder")
                             .font(.system(size: 11.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
@@ -166,28 +240,71 @@ struct DriveListPopoverView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(isBusy)
+                }
+
+                if managedRW != nil {
+                    Button {
+                        viewModel.switchToReadOnly(drive)
+                    } label: {
+                        Label("Read-Only", systemImage: "lock.fill")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                } else if viewModel.isPrivilegedHelperAvailable {
+                    Button {
+                        viewModel.requestEnableReadWrite(drive)
+                    } label: {
+                        Label(isBusy ? "Working…" : "Enable R/W", systemImage: "pencil.line")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(ShearTheme.ember.opacity(isBusy ? 0.45 : 0.92))
+                            .foregroundStyle(ShearTheme.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
                 }
 
                 Button {
                     viewModel.safeEject(drive)
                 } label: {
-                    Label(isEjecting ? "Ejecting…" : "Safe Eject", systemImage: "eject.fill")
+                    Label(isBusy ? "…" : "Eject", systemImage: "eject.fill")
                         .font(.system(size: 11.5, weight: .medium))
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(ShearTheme.ember.opacity(isEjecting ? 0.45 : 0.92))
-                        .foregroundStyle(ShearTheme.ink)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.silver)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .disabled(isEjecting)
+                .disabled(isBusy)
+            }
+
+            if managedRW == nil && effectiveReport == nil && viewModel.isPrivilegedHelperAvailable {
+                Button {
+                    viewModel.inspectPhysicalDrive(drive)
+                } label: {
+                    Text("Run Read-Only Safety Inspection…")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
             }
         }
         .padding(12)
         .background(ShearTheme.surfaceElevated)
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+                .stroke(managedRW != nil ? ShearTheme.ember.opacity(0.45) : ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }

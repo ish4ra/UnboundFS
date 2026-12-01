@@ -8,9 +8,9 @@
 <p align="center"><b>A free and open-source macOS utility for using Windows and Linux drives on a Mac.</b></p>
 
 > [!IMPORTANT]
-> **UnboundFS is in early development (Phase 2c — Read-Only Companion Menu Bar App).** No public end-user
-> release or NTFS write mode exists yet. Write support arrives only after Phase 3 guarded-write and
-> Windows `chkdsk` validation. Never run experimental filesystem software on drives holding unbacked-up data.
+> **UnboundFS is in early pre-release testing (Phase 3a — Guarded Opt-In Read/Write).** No stable release
+> exists yet, and physical USB drive testing is still pending on owner hardware. Always back up important
+> data before enabling experimental write mode on any drive.
 
 ## Vision
 
@@ -24,8 +24,8 @@ requiring a paid Apple Developer membership.
 - **Implemented (Phase 2a):** Strictly read-only (`O_RDONLY`) pre-mount NTFS safety inspector (`NTFSVolumeInspector`) and `unboundfs-inspect` CLI detecting BitLocker (`-FVE-FS-`), dirty `$Volume` flags, unclean `$LogFile` journals, active `hiberfil.sys` Windows Fast Startup/hibernation, and truncated/malformed headers
 - **Implemented (Phase 2b):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` (`UnboundFSCore.MountBackend`), and live macOS 15 Apple Silicon read-only disposable-image CI verification
 - **Implemented (Phase 2c):** Native macOS SwiftUI + AppKit Menu Bar App (`UnboundFS.app`) styled with approved **Shear (Silver & Ember)** tokens/icons, live Disk Arbitration external NTFS drive monitor, plain-language read-only safety diagnostics, disposable image inspector, Open in Finder, and Safe Eject
-- **Planned (Phase 3):** Physical drive unmount/remount flow, explicit per-volume opt-in NTFS read/write behind `NTFSVolumeInspector` safety gates, automated Windows `chkdsk` cross-OS CI, and dedicated physical USB validation
-- **Planned (Phase 4–5):** Standalone `.dmg` pre-release packaging, optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
+- **Implemented (Phase 3a — CI-verified on disposable images; physical USB test pending):** Guarded explicit opt-in NTFS Read/Write via `PhysicalMountCoordinator` + bundled `unboundfs-privileged-mount.sh` (strict `disk0` block, mandatory pre-mount `O_RDONLY` inspection, `windows_names`, Unicode NFC, Switch to Read-Only, Safe Eject) + cross-OS CI verification with **Microsoft Windows `chkdsk`** and **Linux kernel `ntfs3`**
+- **Planned (Phase 4–5):** Standalone `.dmg` pre-release packaging after physical USB validation, optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
 
 ## Commitments
 
@@ -49,8 +49,9 @@ Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and mac
 | 1 — Technical feasibility | **Done.** See [`docs/research/phase-1-feasibility.md`](docs/research/phase-1-feasibility.md) and [`docs/architecture/ADR-001-backend-and-safety.md`](docs/architecture/ADR-001-backend-and-safety.md). |
 | 2a — Core scaffold & read-only inspector | **Done.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
 | 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Done.** Live-verified on macOS 15 Apple Silicon CI ([`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md)). |
-| 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Implemented.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
-| 3–4 — Guarded opt-in NTFS writes & `.dmg` release | Not started; gated on Phase 2c review and Windows `chkdsk` + dedicated USB validation. |
+| 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Done.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
+| 3a — Guarded opt-in Read/Write & Cross-OS CI | **Implemented.** Physical drive unmount/remount flow, `Enable R/W` confirmation UI, and automated macOS → Windows `chkdsk` + Linux `ntfs3` CI. |
+| 3b–4 — Owner M1 physical USB test & `.dmg` release | Pending owner hardware test on a dedicated empty NTFS USB drive before first public pre-release. |
 
 ## Building & running (Phase 2a–2c)
 

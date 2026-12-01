@@ -112,6 +112,10 @@ public struct OpenMacFUSEConfiguration: Sendable, Equatable {
     public let caseInsensitive: Bool
     /// Optional explicit volume display name (defaults to volume label from safety report).
     public let volumeNameOverride: String?
+    /// Optional POSIX UID for mounted files (used when mounting physical drives as root).
+    public let mountUID: UInt32?
+    /// Optional POSIX GID for mounted files (used when mounting physical drives as root).
+    public let mountGID: UInt32?
     /// Optional OpenMacFUSE environment variables (e.g., `OPENMACFUSE_TRANSPORT`, `OPENMACFUSE_LOG`).
     public let environment: [String: String]
 
@@ -123,6 +127,8 @@ public struct OpenMacFUSEConfiguration: Sendable, Equatable {
         enableNFCNormalization: Bool = true,
         caseInsensitive: Bool = true,
         volumeNameOverride: String? = nil,
+        mountUID: UInt32? = nil,
+        mountGID: UInt32? = nil,
         environment: [String: String] = [:]
     ) {
         self.ntfs3gBinaryPath = ntfs3gBinaryPath
@@ -132,6 +138,8 @@ public struct OpenMacFUSEConfiguration: Sendable, Equatable {
         self.enableNFCNormalization = enableNFCNormalization
         self.caseInsensitive = caseInsensitive
         self.volumeNameOverride = volumeNameOverride
+        self.mountUID = mountUID
+        self.mountGID = mountGID
         self.environment = environment
     }
 }
@@ -187,11 +195,17 @@ public struct OpenMacFUSEBackend: MountBackend {
             options.append("ro")
         case .readWrite:
             options.append("rw")
-            // Always disallow Windows-invalid filenames when write mode is ever enabled in Phase 3+.
+            // Always disallow Windows-invalid filenames when write mode is enabled.
             options.append("windows_names")
         }
 
         options.append("noatime")
+        if let uid = configuration.mountUID {
+            options.append("uid=\(uid)")
+        }
+        if let gid = configuration.mountGID {
+            options.append("gid=\(gid)")
+        }
         options.append(configuration.enableNFCNormalization ? "openmacfuse_nfc=1" : "openmacfuse_nfc=0")
         options.append(configuration.caseInsensitive ? "openmacfuse_case=insensitive" : "openmacfuse_case=sensitive")
 

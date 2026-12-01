@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Assembles a standalone macOS UnboundFS.app bundle from the Swift release build,
-# approved Shear brand assets (AppIcon.icns + UnboundFSMenubarTemplate), and
-# optionally the statically linked OpenMacFUSE + ntfs-3g 2026.11.30 binary.
+# approved Shear brand assets (AppIcon.icns + UnboundFSMenubarTemplate),
+# bundled unboundfs-inspect + unboundfs-privileged-mount.sh, and optionally the
+# statically linked OpenMacFUSE + ntfs-3g 2026.11.30 binary.
 
 set -euo pipefail
 
@@ -15,14 +16,17 @@ fi
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP_BUNDLE="${1:-$REPO_ROOT/.build/UnboundFS.app}"
 NTFS3G_STAGE="${2:-$REPO_ROOT/.build/openmacfuse-ntfs3g}"
-VERSION="${UNBOUNDFS_VERSION:-0.1.0-phase2c}"
+VERSION="${UNBOUNDFS_VERSION:-0.1.0-phase3a}"
 
-echo "==> [1/5] Building release UnboundFS macOS menu bar binary..."
+echo "==> [1/5] Building release UnboundFS app and unboundfs-inspect CLI..."
 swift build --package-path "$REPO_ROOT" -c release --product UnboundFS
-BIN_PATH="$(swift build --package-path "$REPO_ROOT" -c release --show-bin-path)/UnboundFS"
+swift build --package-path "$REPO_ROOT" -c release --product unboundfs-inspect
+BIN_DIR="$(swift build --package-path "$REPO_ROOT" -c release --show-bin-path)"
+APP_BIN="$BIN_DIR/UnboundFS"
+INSPECT_BIN="$BIN_DIR/unboundfs-inspect"
 
-if [[ ! -x "$BIN_PATH" ]]; then
-    echo "FAIL: built executable missing at $BIN_PATH" >&2
+if [[ ! -x "$APP_BIN" || ! -x "$INSPECT_BIN" ]]; then
+    echo "FAIL: built release binaries missing in $BIN_DIR" >&2
     exit 1
 fi
 
@@ -39,10 +43,15 @@ fi
 
 echo "==> [3/5] Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/licenses"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/bin" "$APP_BUNDLE/Contents/Resources/licenses"
 
-cp -f "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/UnboundFS"
+cp -f "$APP_BIN" "$APP_BUNDLE/Contents/MacOS/UnboundFS"
 chmod +x "$APP_BUNDLE/Contents/MacOS/UnboundFS"
+
+# Bundle read-only safety inspector and privileged mount helper
+cp -f "$INSPECT_BIN" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-inspect"
+cp -f "$REPO_ROOT/scripts/unboundfs-privileged-mount.sh" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-privileged-mount.sh"
+chmod +x "$APP_BUNDLE/Contents/Resources/bin/unboundfs-inspect" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-privileged-mount.sh"
 
 # Preserve approved Shear visual assets byte-for-byte
 cp -f "$REPO_ROOT/design/brand/app-icon/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
@@ -52,7 +61,6 @@ cp -f "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/licenses/UNBOUNDFS-GP
 
 # Bundle statically linked OpenMacFUSE + ntfs-3g if already built
 if [[ -x "$NTFS3G_STAGE/bin/ntfs-3g" ]]; then
-    mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
     cp -f "$NTFS3G_STAGE/bin/ntfs-3g" "$APP_BUNDLE/Contents/Resources/bin/ntfs-3g"
     chmod +x "$APP_BUNDLE/Contents/Resources/bin/ntfs-3g"
     if [[ -d "$NTFS3G_STAGE/licenses" ]]; then
