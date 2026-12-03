@@ -56,6 +56,8 @@ public enum SafetyVerdict: String, Codable, Sendable, Equatable {
 
 /// Specific machine-readable safety gate trigger.
 public enum SafetyReasonCode: String, Codable, Sendable, Equatable {
+    case fullDiskAccessRequired
+    case deviceBusy
     case imageUnreadable
     case truncatedImage
     case notNTFSVolume

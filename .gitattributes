@@ -1,2 +1,5 @@
 # Design archives are reference material, not part of releases.
-design/archive/** export-ignore
+design/archive/** export-ignore linguist-documentation
+
+# Brand asset generators and preview files are design assets, not application source code.
+design/brand/** linguist-documentation

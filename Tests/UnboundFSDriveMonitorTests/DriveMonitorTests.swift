@@ -139,6 +139,30 @@ final class DriveMonitorTests: XCTestCase {
         let blSummary = DriveDiagnosticsPresenter.summarize(report: bitLockerReport)
         XCTAssertEqual(blSummary.badge, .refusedEncrypted)
         XCTAssertTrue(blSummary.badgeTitle.contains("BitLocker"))
+
+        let fdaReport = VolumeSafetyReport(
+            targetPath: "/dev/rdisk4s1",
+            imageSizeBytes: 0,
+            filesystem: .unknown,
+            verdict: .refused,
+            reasons: [SafetyReason(code: .fullDiskAccessRequired, summary: "EPERM", remediation: "Enable Full Disk Access")],
+            metadata: nil
+        )
+        let fdaSummary = DriveDiagnosticsPresenter.summarize(report: fdaReport)
+        XCTAssertEqual(fdaSummary.badge, .needsElevationToInspect)
+        XCTAssertTrue(fdaSummary.headline.contains("Full Disk Access"))
+
+        let busyReport = VolumeSafetyReport(
+            targetPath: "/dev/rdisk4s1",
+            imageSizeBytes: 0,
+            filesystem: .unknown,
+            verdict: .refused,
+            reasons: [SafetyReason(code: .deviceBusy, summary: "EBUSY", remediation: "Close Finder")],
+            metadata: nil
+        )
+        let busySummary = DriveDiagnosticsPresenter.summarize(report: busyReport)
+        XCTAssertEqual(busySummary.badge, .protectedReadOnly)
+        XCTAssertTrue(busySummary.badgeTitle.contains("Busy"))
     }
 
     func testByteFormatterOutputsReadableSizes() {

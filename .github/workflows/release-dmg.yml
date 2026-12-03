@@ -18,8 +18,8 @@ permissions:
   contents: write
 
 jobs:
-  build-macos-arm64-dmg:
-    name: Build & Verify macOS Apple Silicon DMG
+  build-macos-universal-dmg:
+    name: Build & Verify Universal macOS DMG (Apple Silicon + Intel)
     runs-on: macos-15
     steps:
       - name: Checkout repository
@@ -40,27 +40,27 @@ jobs:
           HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install autoconf automake libtool pkg-config libgcrypt
 
-      - name: Build statically linked OpenMacFUSE + ntfs-3g 2026.11.30
+      - name: Build Universal statically linked OpenMacFUSE + ntfs-3g 2026.11.30 (arm64 + x86_64)
         run: |
           chmod +x scripts/build-openmacfuse-ntfs3g.sh
           ./scripts/build-openmacfuse-ntfs3g.sh .build/openmacfuse-ntfs3g /tmp/unboundfs-release-work
 
-      - name: Package and verify UnboundFS.app bundle
+      - name: Package and verify Universal UnboundFS.app bundle
         env:
           UNBOUNDFS_VERSION: ${{ inputs.version }}
         run: |
           chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
           ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
 
-      - name: Build and verify standalone UDZO DMG + SHA-256
+      - name: Build and verify standalone Universal UDZO DMG + SHA-256
         run: |
           chmod +x scripts/create-dmg.sh
           ./scripts/create-dmg.sh .build/UnboundFS.app .build/dist "${{ inputs.version }}"
 
-      - name: Upload DMG and SHA-256 artifact
+      - name: Upload Universal DMG and SHA-256 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: UnboundFS-${{ inputs.version }}-macOS-arm64-DMG
+          name: UnboundFS-${{ inputs.version }}-macOS-universal-DMG
           path: |
             .build/dist/*.dmg
             .build/dist/*.dmg.sha256
@@ -78,4 +78,4 @@ jobs:
             --draft \
             --prerelease \
             --title "UnboundFS ${TAG} (Pre-Release)" \
-            --notes "Pre-release macOS Apple Silicon build of UnboundFS (GPL-2.0-or-later) bundling OpenMacFUSE (MIT) + ntfs-3g 2026.11.30 (GPL-2.0-or-later). Always back up important data before enabling experimental write mode. On macOS 15 Sequoia, approve first launch via System Settings -> Privacy & Security -> Open Anyway."
+            --notes "Universal macOS (Apple Silicon + Intel) pre-release build of UnboundFS (GPL-2.0-or-later) bundling OpenMacFUSE (MIT) + ntfs-3g 2026.11.30 (GPL-2.0-or-later). Always back up important data before enabling experimental write mode. On macOS 15 Sequoia, approve first launch via System Settings -> Privacy & Security -> Open Anyway."

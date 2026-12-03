@@ -21,11 +21,16 @@ struct DriveListPopoverView: View {
 
             if activeTab == .drives {
                 if let error = viewModel.errorBanner {
-                    bannerView(text: error, isError: true) {
+                    bannerView(
+                        text: error,
+                        isError: true,
+                        showFullDiskAccessButton: viewModel.needsFullDiskAccessPrompt
+                    ) {
                         viewModel.errorBanner = nil
+                        viewModel.needsFullDiskAccessPrompt = false
                     }
                 } else if let status = viewModel.statusBanner {
-                    bannerView(text: status, isError: false) {
+                    bannerView(text: status, isError: false, showFullDiskAccessButton: false) {
                         viewModel.statusBanner = nil
                     }
                 }
@@ -444,7 +449,21 @@ struct DriveListPopoverView: View {
                 .disabled(isBusy)
             }
 
-            if managedRW == nil && effectiveReport == nil && viewModel.isPrivilegedHelperAvailable {
+            if let report = effectiveReport,
+               report.reasons.contains(where: { $0.code == .fullDiskAccessRequired }) {
+                Button {
+                    viewModel.openFullDiskAccessSettings()
+                } label: {
+                    Label("Open Full Disk Access Settings", systemImage: "lock.open.display")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            } else if managedRW == nil && effectiveReport == nil && viewModel.isPrivilegedHelperAvailable {
                 Button {
                     viewModel.inspectPhysicalDrive(drive)
                 } label: {
@@ -589,22 +608,44 @@ struct DriveListPopoverView: View {
 
     // MARK: - Banners & Footer
 
-    private func bannerView(text: String, isError: Bool, onDismiss: @escaping () -> Void) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(isError ? ShearTheme.ember : ShearTheme.silver)
-            Text(text)
-                .font(.system(size: 11))
-                .foregroundStyle(ShearTheme.paper)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer()
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(ShearTheme.steel)
+    private func bannerView(
+        text: String,
+        isError: Bool,
+        showFullDiskAccessButton: Bool = false,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: isError ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(isError ? ShearTheme.ember : ShearTheme.silver)
+                Text(text)
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.paper)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(action: onDismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+
+            if showFullDiskAccessButton {
+                Button {
+                    viewModel.openFullDiskAccessSettings()
+                } label: {
+                    Label("Open Full Disk Access Settings", systemImage: "lock.open.display")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(8)
         .background((isError ? ShearTheme.ember : ShearTheme.graphite).opacity(isError ? 0.18 : 0.9))

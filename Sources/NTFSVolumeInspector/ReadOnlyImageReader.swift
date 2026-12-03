@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import CRawDiskIO
 import Foundation
 
 #if canImport(Darwin)
@@ -11,11 +12,15 @@ import Glibc
 /// Strictly read-only (`O_RDONLY`) random-access reader backed by POSIX `pread`.
 ///
 /// Opening with `O_RDONLY` guarantees at the operating-system level that the
-/// inspector can never modify any byte of the target file or disk image.
+/// inspector can never modify any byte of the target file, disk image, or raw
+/// character/block device (`/dev/rdisk*` on macOS, `/dev/*` on Linux).
 internal final class ReadOnlyImageReader {
     enum ReadError: Error, Equatable {
+        case permissionDenied(errno: Int32)
+        case deviceBusy(errno: Int32)
         case openFailed(errno: Int32)
         case statFailed(errno: Int32)
+        case geometryQueryFailed(errno: Int32)
         case outOfBounds(offset: UInt64, length: Int, fileSize: UInt64)
         case ioError(errno: Int32)
         case shortRead(expected: Int, actual: Int)
@@ -23,11 +28,19 @@ internal final class ReadOnlyImageReader {
 
     private let fd: Int32
     internal let fileSize: UInt64
+    internal let alignmentBlockSize: Int
 
-    internal init(path: String) throws {
+    internal init(path: String, forcedAlignmentBlockSize: Int? = nil) throws {
         let descriptor = open(path, O_RDONLY)
         guard descriptor >= 0 else {
-            throw ReadError.openFailed(errno: errno)
+            let err = errno
+            if err == EPERM || err == EACCES {
+                throw ReadError.permissionDenied(errno: err)
+            }
+            if err == EBUSY {
+                throw ReadError.deviceBusy(errno: err)
+            }
+            throw ReadError.openFailed(errno: err)
         }
 
         var st = stat()
@@ -37,13 +50,39 @@ internal final class ReadOnlyImageReader {
             throw ReadError.statFailed(errno: err)
         }
 
-        guard st.st_size >= 0 else {
-            close(descriptor)
-            throw ReadError.statFailed(errno: EINVAL)
+        let fileType = st.st_mode & S_IFMT
+        let isRawOrBlockDevice = (fileType == S_IFCHR || fileType == S_IFBLK)
+
+        let resolvedSize: UInt64
+        let resolvedAlignment: Int
+
+        if isRawOrBlockDevice {
+            var deviceSize: UInt64 = 0
+            var blockSize: UInt32 = 0
+            let queryResult = unboundfs_query_device_geometry(descriptor, &deviceSize, &blockSize)
+            guard queryResult == 0, deviceSize > 0, blockSize > 0 else {
+                close(descriptor)
+                throw ReadError.geometryQueryFailed(errno: queryResult)
+            }
+            resolvedSize = deviceSize
+            resolvedAlignment = max(1, Int(blockSize))
+        } else {
+            guard st.st_size >= 0 else {
+                close(descriptor)
+                throw ReadError.statFailed(errno: EINVAL)
+            }
+            resolvedSize = UInt64(st.st_size)
+            resolvedAlignment = 1
+        }
+
+        if let forced = forcedAlignmentBlockSize, forced > 0 {
+            self.alignmentBlockSize = forced
+        } else {
+            self.alignmentBlockSize = resolvedAlignment
         }
 
         self.fd = descriptor
-        self.fileSize = UInt64(st.st_size)
+        self.fileSize = resolvedSize
     }
 
     deinit {
@@ -51,6 +90,10 @@ internal final class ReadOnlyImageReader {
     }
 
     /// Reads exactly `length` bytes starting at `offset` without moving any file pointer.
+    ///
+    /// For raw character devices (such as `/dev/rdisk*` on macOS) where the kernel requires
+    /// sector-aligned offsets and transfer lengths, this automatically widens the `pread`
+    /// window to `alignmentBlockSize` boundaries and slices the requested byte range.
     internal func readBytes(at offset: UInt64, length: Int) throws -> [UInt8] {
         guard length >= 0 else {
             throw ReadError.outOfBounds(offset: offset, length: length, fileSize: fileSize)
@@ -64,6 +107,40 @@ internal final class ReadOnlyImageReader {
             throw ReadError.outOfBounds(offset: offset, length: length, fileSize: fileSize)
         }
 
+        guard alignmentBlockSize > 1 else {
+            return try preadExact(at: offset, length: length)
+        }
+
+        let block = UInt64(alignmentBlockSize)
+        let alignedStart = (offset / block) * block
+        let headDelta = Int(offset - alignedStart)
+        let remainder = endOffset % block
+
+        let alignedEnd: UInt64
+        if remainder == 0 {
+            alignedEnd = endOffset
+        } else {
+            let (padded, padOverflow) = endOffset.addingReportingOverflow(block - remainder)
+            if !padOverflow && padded <= fileSize {
+                alignedEnd = padded
+            } else {
+                alignedEnd = fileSize
+            }
+        }
+
+        let alignedLengthU64 = alignedEnd - alignedStart
+        guard alignedLengthU64 <= UInt64(Int.max), alignedStart <= UInt64(Int64.max) else {
+            throw ReadError.outOfBounds(offset: offset, length: length, fileSize: fileSize)
+        }
+
+        let alignedBytes = try preadExact(at: alignedStart, length: Int(alignedLengthU64))
+        guard headDelta + length <= alignedBytes.count else {
+            throw ReadError.shortRead(expected: length, actual: max(0, alignedBytes.count - headDelta))
+        }
+        return Array(alignedBytes[headDelta..<(headDelta + length)])
+    }
+
+    private func preadExact(at offset: UInt64, length: Int) throws -> [UInt8] {
         var buffer = [UInt8](repeating: 0, count: length)
         var totalRead = 0
 

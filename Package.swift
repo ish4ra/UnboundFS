@@ -35,8 +35,11 @@ var targets: [Target] = [
         name: "UnboundFSCore"
     ),
     .target(
+        name: "CRawDiskIO"
+    ),
+    .target(
         name: "NTFSVolumeInspector",
-        dependencies: ["UnboundFSCore"]
+        dependencies: ["UnboundFSCore", "CRawDiskIO"]
     ),
     .target(
         name: "OpenMacFUSEBackend",

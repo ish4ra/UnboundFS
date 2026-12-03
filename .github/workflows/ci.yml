@@ -111,6 +111,14 @@ jobs:
             /tmp/unboundfs-rw-out
           tar -czf /tmp/macos-written-ntfs.tar.gz -C /tmp/unboundfs-rw-out .
 
+      - name: Run live macOS /dev/rdisk* raw-device geometry, aligned-pread & OpenMacFUSE R/W test (hdiutil)
+        run: |
+          chmod +x scripts/test-macos-raw-device.sh
+          ./scripts/test-macos-raw-device.sh \
+            .build/debug/unboundfs-inspect \
+            .build/openmacfuse-ntfs3g/bin/ntfs-3g \
+            /tmp/unboundfs-ci-images
+
       - name: Upload macOS-written disposable NTFS image for Windows chkdsk & Linux ntfs3 verification
         uses: actions/upload-artifact@v4
         with:
@@ -118,22 +126,22 @@ jobs:
           path: /tmp/macos-written-ntfs.tar.gz
           retention-days: 1
 
-      - name: Package and verify UnboundFS.app bundle (iconutil, plutil, ad-hoc codesign)
+      - name: Package and verify Universal UnboundFS.app bundle (arm64 + x86_64, iconutil, plutil, ad-hoc codesign)
         env:
           UNBOUNDFS_VERSION: "0.1.0-alpha.1"
         run: |
           chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
           ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
 
-      - name: Build and verify standalone macOS DMG installer (hdiutil verify + SHA-256)
+      - name: Build and verify standalone Universal macOS DMG installer (hdiutil verify + SHA-256)
         run: |
           chmod +x scripts/create-dmg.sh
           ./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.1.0-alpha.1
 
-      - name: Upload verified macOS Apple Silicon DMG + SHA-256 artifact
+      - name: Upload verified Universal macOS DMG + SHA-256 artifact (Apple Silicon + Intel)
         uses: actions/upload-artifact@v4
         with:
-          name: UnboundFS-macOS-arm64-DMG
+          name: UnboundFS-macOS-universal-DMG
           path: |
             .build/dist/*.dmg
             .build/dist/*.dmg.sha256

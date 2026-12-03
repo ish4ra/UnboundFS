@@ -15,17 +15,23 @@ fi
 APP_BUNDLE="${1:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
 OUT_DIR="${2:?Usage: $0 <path-to-UnboundFS.app> <output-dir> [version]}"
 VERSION="${3:-0.1.0-alpha.1}"
-ARCH="$(uname -m)"
 
 if [[ ! -d "$APP_BUNDLE" ]]; then
     echo "FAIL: app bundle not found at $APP_BUNDLE" >&2
     exit 1
 fi
 
+APP_ARCHS="$(lipo -archs "$APP_BUNDLE/Contents/MacOS/UnboundFS" 2>/dev/null || uname -m)"
+if echo "$APP_ARCHS" | grep -q "arm64" && echo "$APP_ARCHS" | grep -q "x86_64"; then
+    ARCH_LABEL="universal"
+else
+    ARCH_LABEL="$(uname -m)"
+fi
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 
-DMG_NAME="UnboundFS-${VERSION}-macOS-${ARCH}.dmg"
+DMG_NAME="UnboundFS-${VERSION}-macOS-${ARCH_LABEL}.dmg"
 DMG_PATH="${OUT_DIR}/${DMG_NAME}"
 SHA_PATH="${DMG_PATH}.sha256"
 
@@ -50,10 +56,13 @@ UnboundFS ${VERSION} — Storage without boundaries.
 
 1. Drag UnboundFS.app into the Applications folder.
 
-2. First Launch on macOS 15 Sequoia (No Paid Apple Developer Certificate):
+2. First Launch & One-Time Permissions on macOS 15 Sequoia:
    - Open UnboundFS from Applications.
-   - If macOS Gatekeeper blocks the unsigned/ad-hoc build, open:
+   - If macOS Gatekeeper blocks the free ad-hoc build, open:
      System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+   - Grant Full Disk Access so UnboundFS can safely inspect raw NTFS partitions:
+     System Settings -> Privacy & Security -> Full Disk Access -> toggle UnboundFS ON
+     (then Quit & Reopen UnboundFS; after an in-app update, toggle it OFF and back ON).
    - UnboundFS appears as a monochrome Shear icon in your macOS menu bar.
 
 3. Using an External Windows NTFS Drive:

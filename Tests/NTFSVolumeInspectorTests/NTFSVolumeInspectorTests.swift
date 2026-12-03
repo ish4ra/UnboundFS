@@ -234,6 +234,51 @@ final class NTFSVolumeInspectorTests: XCTestCase {
         XCTAssertTrue(report.reasons.contains { $0.code == .imageUnreadable })
     }
 
+    // MARK: - Sector-Aligned Raw Device Read Emulation (512 B & 4096 B)
+
+    func testSectorAlignedReads512And4096MatchUnalignedBytes() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.hiberfil = .nonResident(Array("HIBR".utf8) + [UInt8](repeating: 0, count: 4092))
+        let imageData = builder.build()
+        let url = try writeTempImage(imageData, name: "aligned-test.img")
+
+        let baseline = try ReadOnlyImageReader(path: url.path)
+        let reader512 = try ReadOnlyImageReader(path: url.path, forcedAlignmentBlockSize: 512)
+        let reader4096 = try ReadOnlyImageReader(path: url.path, forcedAlignmentBlockSize: 4096)
+
+        XCTAssertEqual(reader512.alignmentBlockSize, 512)
+        XCTAssertEqual(reader4096.alignmentBlockSize, 4096)
+
+        // Test unaligned offsets, tiny 4-byte reads, and reads straddling 512B & 4096B boundaries.
+        let ranges: [(UInt64, Int)] = [
+            (0, 512),
+            (3, 8),          // OEM ID inside sector 0
+            (510, 4),        // straddles 512B sector boundary
+            (4094, 6),       // straddles 4096B sector boundary
+            (4096, 1024),    // single MFT record inside 4096B sector
+            (16_384, 4),     // 4-byte hiberfil signature style read
+            (UInt64(imageData.count - 5), 5) // exact tail of image
+        ]
+
+        for (offset, length) in ranges {
+            let expected = try baseline.readBytes(at: offset, length: length)
+            let got512 = try reader512.readBytes(at: offset, length: length)
+            let got4096 = try reader4096.readBytes(at: offset, length: length)
+            XCTAssertEqual(got512, expected, "512B aligned read mismatch at offset \(offset) len \(length)")
+            XCTAssertEqual(got4096, expected, "4096B aligned read mismatch at offset \(offset) len \(length)")
+        }
+
+        // Verify full NTFS MFT + $Volume + $LogFile + non-resident hiberfil parsing under 4096B alignment.
+        let bootBytes = try reader4096.readBytes(at: 0, length: 512)
+        guard case .valid(let bootSector) = NTFSBootSector.parse(bootSector: bootBytes, imageSizeBytes: reader4096.fileSize) else {
+            return XCTFail("Expected valid NTFS boot sector via 4096B aligned reader")
+        }
+        let parser = NTFSMFTParser(reader: reader4096, bootSector: bootSector)
+        XCTAssertNotNil(parser.readMFTRecord(number: 0))
+        XCTAssertFalse(parser.inspectVolumeRecord().isCorrupted)
+        XCTAssertEqual(parser.inspectHibernationState(), .active)
+    }
+
     // MARK: - SHA-256 Known Vector Sanity Check
 
     func testSHA256HelperMatchesStandardVector() {
