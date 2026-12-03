@@ -50,24 +50,24 @@ cleanup() {
 }
 trap cleanup EXIT
 
+INSPECT_OUT_FILE="$WORK_DIR/inspect.json"
+
 run_inspect_checked() {
     local dev_path="$1"
     local expected_exit="$2"
     local attempt=1
-    local out=""
     local rc=0
 
     while [[ "$attempt" -le 3 ]]; do
         set +e
-        out="$(sudo "$INSPECT_BIN" "$dev_path" --json 2>&1)"
+        sudo "$INSPECT_BIN" "$dev_path" --json > "$INSPECT_OUT_FILE" 2>&1
         rc=$?
         set -e
         if [[ "$rc" -eq "$expected_exit" ]]; then
-            printf '%s\n' "$out"
             return 0
         fi
         # Allow transient diskarbitrationd probe busy immediately after hdiutil attach
-        if [[ "$rc" -eq 20 ]] && printf '%s' "$out" | grep -q '"deviceBusy"'; then
+        if [[ "$rc" -eq 20 ]] && grep -q '"deviceBusy"' "$INSPECT_OUT_FILE"; then
             sleep 1
             attempt=$((attempt + 1))
             continue
@@ -76,9 +76,9 @@ run_inspect_checked() {
     done
 
     local compact_out
-    compact_out="$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-800)"
+    compact_out="$(tr '\n' ' ' < "$INSPECT_OUT_FILE" | cut -c1-800)"
     echo "::error::unboundfs-inspect failed on ${dev_path}: exit=${rc} (expected ${expected_exit}) output=${compact_out}"
-    echo "$out" >&2
+    cat "$INSPECT_OUT_FILE" >&2
     return 1
 }
 
@@ -91,11 +91,12 @@ echo "    Attached block=$CLEAN_DEV raw=$CLEAN_RDEV"
 
 echo "==> [2/4] Verifying unboundfs-inspect on real macOS $CLEAN_RDEV and $CLEAN_DEV..."
 for DEV_PATH in "$CLEAN_RDEV" "$CLEAN_DEV"; do
-    OUT="$(run_inspect_checked "$DEV_PATH" 0)"
-    echo "    $DEV_PATH -> $OUT"
-    python3 - "$OUT" "$DEV_PATH" <<'PY'
+    run_inspect_checked "$DEV_PATH" 0
+    cat "$INSPECT_OUT_FILE"
+    python3 - "$INSPECT_OUT_FILE" "$DEV_PATH" <<'PY'
 import json, sys
-report = json.loads(sys.argv[1])
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    report = json.load(f)
 dev = sys.argv[2]
 assert report["imageSizeBytes"] == 16 * 1024 * 1024, f"{dev}: expected 16 MiB, got {report['imageSizeBytes']}"
 assert report["verdict"] == "eligibleForReadWrite", f"{dev}: expected eligibleForReadWrite, got {report}"
@@ -109,11 +110,12 @@ HIBER_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$H
 HIBER_RDEV="${HIBER_DEV/\/dev\/disk/\/dev\/rdisk}"
 echo "    Attached hiberfil raw=$HIBER_RDEV"
 
-HIBER_OUT="$(run_inspect_checked "$HIBER_RDEV" 10)"
-echo "    $HIBER_RDEV (exit 10) -> $HIBER_OUT"
-python3 - "$HIBER_OUT" <<'PY'
+run_inspect_checked "$HIBER_RDEV" 10
+cat "$INSPECT_OUT_FILE"
+python3 - "$INSPECT_OUT_FILE" <<'PY'
 import json, sys
-report = json.loads(sys.argv[1])
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    report = json.load(f)
 assert report["imageSizeBytes"] == 16 * 1024 * 1024, f"Expected 16 MiB, got {report['imageSizeBytes']}"
 assert report["verdict"] == "forcedReadOnly", f"Expected forcedReadOnly, got {report}"
 codes = [r["code"] for r in report["reasons"]]
@@ -150,10 +152,12 @@ sudo /sbin/umount "$MNT_DIR"
 MOUNTED=0
 sleep 1
 
-POST_OUT="$(run_inspect_checked "$CLEAN_RDEV" 0)"
-python3 - "$POST_OUT" <<'PY'
+run_inspect_checked "$CLEAN_RDEV" 0
+cat "$INSPECT_OUT_FILE"
+python3 - "$INSPECT_OUT_FILE" <<'PY'
 import json, sys
-report = json.loads(sys.argv[1])
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    report = json.load(f)
 assert report["verdict"] == "eligibleForReadWrite", f"Post-unmount volume not clean: {report}"
 assert report["reasons"] == [], f"Unexpected post-unmount reasons: {report['reasons']}"
 print("PASS: Real /dev/rdisk* R/W mount, write/read-back, clean unmount, and post-unmount inspection succeeded!")
