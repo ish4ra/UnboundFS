@@ -170,4 +170,39 @@ final class DriveMonitorTests: XCTestCase {
         XCTAssertEqual(DriveDiagnosticsPresenter.formatByteCount(16_000_000), "16.0 MB")
         XCTAssertEqual(DriveDiagnosticsPresenter.formatByteCount(500_000_000_000), "500.0 GB")
     }
+
+    func testNewDrivePromptTrackerLifecycle() {
+        var tracker = NewDrivePromptTracker()
+        let existingDrive = DetectedDrive(
+            id: "disk4s1",
+            wholeDiskBSDName: "disk4",
+            volumeName: "Existing",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/Existing"
+        )
+        let newUSB = DetectedDrive(
+            id: "disk17s1",
+            wholeDiskBSDName: "disk17",
+            volumeName: "ESD-ISO",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/ESD-ISO"
+        )
+
+        // 1. Already-attached drives on initial launch must NOT trigger popup.
+        XCTAssertNil(tracker.process(drives: [existingDrive], activeManagedBSDs: []))
+
+        // 2. Newly plugged-in drive triggers popup once.
+        XCTAssertEqual(tracker.process(drives: [existingDrive, newUSB], activeManagedBSDs: []), newUSB)
+
+        // 3. Subsequent refresh/callback for the same drive does NOT re-prompt.
+        XCTAssertNil(tracker.process(drives: [existingDrive, newUSB], activeManagedBSDs: []))
+
+        // 4. Switching to R/W and back to Read-Only does NOT re-prompt.
+        XCTAssertNil(tracker.process(drives: [existingDrive], activeManagedBSDs: ["disk17s1"]))
+        XCTAssertNil(tracker.process(drives: [existingDrive, newUSB], activeManagedBSDs: []))
+
+        // 5. Physically unplugging clears the prompt memory, so re-plugging prompts again.
+        XCTAssertNil(tracker.process(drives: [existingDrive], activeManagedBSDs: []))
+        XCTAssertEqual(tracker.process(drives: [existingDrive, newUSB], activeManagedBSDs: []), newUSB)
+    }
 }

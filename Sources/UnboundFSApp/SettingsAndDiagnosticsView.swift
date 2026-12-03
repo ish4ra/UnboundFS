@@ -288,6 +288,16 @@ struct SettingsAndDiagnosticsView: View {
             .toggleStyle(ShearEmberToggleStyle())
 
             Toggle(isOn: Binding(
+                get: { viewModel.promptOnDriveConnect },
+                set: { viewModel.setPromptOnDriveConnect($0) }
+            )) {
+                Text("Prompt to enable R/W when NTFS drive connects")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            .toggleStyle(ShearEmberToggleStyle())
+
+            Toggle(isOn: Binding(
                 get: { viewModel.openInFinderOnMount },
                 set: { viewModel.setOpenInFinderOnMount($0) }
             )) {
