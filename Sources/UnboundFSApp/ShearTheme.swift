@@ -25,5 +25,51 @@ enum ShearTheme {
     static let cardStroke = Color.white.opacity(0.08)
     /// Subtle elevated container fill.
     static let surfaceElevated = Color(red: 0x1B / 255.0, green: 0x1D / 255.0, blue: 0x22 / 255.0)
+    /// Refined emerald green for positive status text on dark Ink surfaces.
+    static let statusGreen = Color(red: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0)
+}
+
+/// Custom macOS switch toggle styled strictly in the Shear (Silver & Ember) palette
+/// so active switches glow Ember (`#FF5A2C`) instead of macOS System Blue.
+struct ShearEmberToggleStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 8) {
+            configuration.label
+            Spacer(minLength: 8)
+            Button {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
+                    configuration.isOn.toggle()
+                }
+            } label: {
+                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                    Capsule()
+                        .fill(configuration.isOn ? ShearTheme.ember : ShearTheme.graphite)
+                        .overlay(
+                            Capsule()
+                                .stroke(
+                                    configuration.isOn
+                                        ? ShearTheme.reversedEmber.opacity(0.65)
+                                        : Color.white.opacity(0.14),
+                                    lineWidth: 1
+                                )
+                        )
+                        .frame(width: 34, height: 19)
+                        .shadow(
+                            color: configuration.isOn ? ShearTheme.ember.opacity(0.28) : .clear,
+                            radius: 4,
+                            y: 1
+                        )
+
+                    Circle()
+                        .fill(ShearTheme.paper)
+                        .frame(width: 15, height: 15)
+                        .padding(2)
+                        .shadow(color: Color.black.opacity(0.28), radius: 1.5, y: 1)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isButton)
+        }
+    }
 }
 #endif

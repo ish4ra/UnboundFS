@@ -187,7 +187,8 @@ final class UnboundFSAppViewModel: ObservableObject {
                 let report = try coordinator.inspectPhysicalPartition(bsdName: drive.id)
                 await MainActor.run {
                     self.inspectedReportsByBSD[drive.id] = report
-                    self.log("inspect", "/dev/\(drive.id) verdict=\(report.verdict.rawValue) reasons=\(report.reasons.map(\.code.rawValue))")
+                    let reasonSummary = report.reasons.map { "\($0.code.rawValue): \($0.summary)" }.joined(separator: " | ")
+                    self.log("inspect", "/dev/\(drive.id) verdict=\(report.verdict.rawValue) \(reasonSummary)")
                     if report.reasons.contains(where: { $0.code == .fullDiskAccessRequired }) {
                         self.needsFullDiskAccessPrompt = true
                         self.errorBanner = "Full Disk Access is required to inspect \(drive.volumeName). Enable UnboundFS in System Settings → Privacy & Security → Full Disk Access, then quit and reopen UnboundFS."
@@ -254,8 +255,9 @@ final class UnboundFSAppViewModel: ObservableObject {
                     case .blockedBySafetyGate(let report):
                         self.inspectedReportsByBSD[drive.id] = report
                         let summary = DriveDiagnosticsPresenter.summarize(report: report)
+                        let reasonSummary = report.reasons.map { "\($0.code.rawValue): \($0.summary)" }.joined(separator: " | ")
                         self.needsFullDiskAccessPrompt = report.reasons.contains(where: { $0.code == .fullDiskAccessRequired })
-                        self.log("mount-rw", "Safety gate blocked /dev/\(drive.id): \(report.reasons.map(\.code.rawValue))")
+                        self.log("mount-rw", "Safety gate blocked /dev/\(drive.id): \(reasonSummary)")
                         self.errorBanner = "Write mode blocked for \(drive.volumeName): \(summary.headline). \(summary.detail)"
                         self.statusBanner = nil
                     }

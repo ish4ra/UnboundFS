@@ -38,15 +38,28 @@ struct SettingsAndDiagnosticsView: View {
     // MARK: - In-App Updates Card
 
     private var updatesCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Label("In-App Updates", systemImage: "arrow.down.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ShearTheme.paper)
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("In-App Updates")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                }
                 Spacer()
                 Text("v\(InAppUpdater.currentAppVersionString)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ShearTheme.steel)
+                    .font(.system(size: 10.2, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ShearTheme.silver)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(ShearTheme.graphite)
+                    .overlay(
+                        Capsule()
+                            .stroke(ShearTheme.cardStroke, lineWidth: 1)
+                    )
+                    .clipShape(Capsule())
             }
 
             HStack {
@@ -54,17 +67,7 @@ struct SettingsAndDiagnosticsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.silver)
                 Spacer()
-                Picker("", selection: Binding(
-                    get: { viewModel.updateChannel },
-                    set: { viewModel.setUpdateChannel($0) }
-                )) {
-                    ForEach(UpdateChannel.allCases, id: \.self) { channel in
-                        Text(channel.displayName).tag(channel)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .frame(width: 155)
+                channelSelectorMenu
             }
 
             Toggle(isOn: Binding(
@@ -75,15 +78,14 @@ struct SettingsAndDiagnosticsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.silver)
             }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
+            .toggleStyle(ShearEmberToggleStyle())
 
             updateStatusContent
 
             Button {
                 viewModel.checkForUpdates(manual: true)
             } label: {
-                HStack {
+                HStack(spacing: 6) {
                     if case .checking = viewModel.updateState {
                         ProgressView()
                             .controlSize(.small)
@@ -93,10 +95,14 @@ struct SettingsAndDiagnosticsView: View {
                         .font(.system(size: 11.5, weight: .medium))
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .background(ShearTheme.graphite)
                 .foregroundStyle(ShearTheme.paper)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
             .disabled(isUpdateBusy)
@@ -108,6 +114,52 @@ struct SettingsAndDiagnosticsView: View {
                 .stroke(ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var channelSelectorMenu: some View {
+        Menu {
+            ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                Button {
+                    viewModel.setUpdateChannel(channel)
+                } label: {
+                    if channel == viewModel.updateChannel {
+                        Label(channel.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(channel.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(viewModel.updateChannel == .beta ? ShearTheme.ember : ShearTheme.statusGreen)
+                    .frame(width: 6, height: 6)
+                Text(viewModel.updateChannel.displayName)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(ShearTheme.paper)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(ShearTheme.ember)
+                    .frame(width: 18, height: 18)
+                    .background(ShearTheme.ember.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+            }
+            .padding(.leading, 9)
+            .padding(.trailing, 4)
+            .padding(.vertical, 4)
+            .frame(width: 168)
+            .background(ShearTheme.graphite)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(ShearTheme.ember.opacity(0.38), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
     }
 
     @ViewBuilder
@@ -122,9 +174,14 @@ struct SettingsAndDiagnosticsView: View {
                 .foregroundStyle(ShearTheme.steel)
 
         case .upToDate:
-            Text("You are on the latest \(viewModel.updateChannel.displayName) build.")
-                .font(.system(size: 10.8))
-                .foregroundStyle(Color.green)
+            HStack(spacing: 5) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ShearTheme.statusGreen)
+                Text("You are on the latest \(viewModel.updateChannel.displayName) build.")
+                    .font(.system(size: 10.8, weight: .medium))
+                    .foregroundStyle(ShearTheme.statusGreen)
+            }
 
         case .updateAvailable(let update):
             VStack(alignment: .leading, spacing: 6) {
@@ -167,6 +224,10 @@ struct SettingsAndDiagnosticsView: View {
             }
             .padding(8)
             .background(ShearTheme.ember.opacity(0.12))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(ShearTheme.ember.opacity(0.35), lineWidth: 1)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
         case .downloading(let version, let progress):
@@ -188,7 +249,7 @@ struct SettingsAndDiagnosticsView: View {
         case .readyInFinder(_, let message):
             Text(message)
                 .font(.system(size: 10.8))
-                .foregroundStyle(Color.green)
+                .foregroundStyle(ShearTheme.statusGreen)
 
         case .failed(let message):
             Text(message)
@@ -214,10 +275,15 @@ struct SettingsAndDiagnosticsView: View {
     // MARK: - General Settings (Launch at Login)
 
     private var generalSettingsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Startup", systemImage: "power.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ShearTheme.paper)
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "power.circle.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Startup")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+            }
 
             Toggle(isOn: Binding(
                 get: { viewModel.launchAtLoginEnabled },
@@ -227,8 +293,7 @@ struct SettingsAndDiagnosticsView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.silver)
             }
-            .toggleStyle(.switch)
-            .controlSize(.mini)
+            .toggleStyle(ShearEmberToggleStyle())
 
             Text("Uses native macOS Login Items (SMAppService). No background helper daemon required.")
                 .font(.system(size: 10.2))
@@ -247,15 +312,28 @@ struct SettingsAndDiagnosticsView: View {
     // MARK: - Diagnostics & Bug Report Card
 
     private var diagnosticsCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
-                Label("Diagnostics & Logs", systemImage: "doc.text.magnifyingglass")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ShearTheme.paper)
+                HStack(spacing: 6) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("Diagnostics & Logs")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                }
                 Spacer()
                 Text("\(viewModel.diagnosticEventCount) events")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(ShearTheme.steel)
+                    .font(.system(size: 10.2, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ShearTheme.silver)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(ShearTheme.graphite)
+                    .overlay(
+                        Capsule()
+                            .stroke(ShearTheme.cardStroke, lineWidth: 1)
+                    )
+                    .clipShape(Capsule())
             }
 
             Text("Copies macOS version, detected drive states, recent app events, and OpenMacFUSE log tail (no passwords or secrets) for troubleshooting.")
@@ -269,10 +347,14 @@ struct SettingsAndDiagnosticsView: View {
                 Label("Copy Diagnostics Log", systemImage: "doc.on.doc")
                     .font(.system(size: 11.5, weight: .medium))
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 6)
                     .background(ShearTheme.graphite)
                     .foregroundStyle(ShearTheme.paper)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
         }
