@@ -8,7 +8,9 @@ import UnboundFSCore
 private final class CoordinatorMockRunner: ProcessRunning, @unchecked Sendable {
     var lastExecutable: String?
     var lastArguments: [String] = []
+    var recordedCalls: [(executable: String, arguments: [String])] = []
     var nextResult = ProcessResult(exitCode: 0)
+    var handler: ((String, [String]) -> ProcessResult)?
 
     func run(
         executablePath: String,
@@ -17,6 +19,10 @@ private final class CoordinatorMockRunner: ProcessRunning, @unchecked Sendable {
     ) throws -> ProcessResult {
         lastExecutable = executablePath
         lastArguments = arguments
+        recordedCalls.append((executablePath, arguments))
+        if let handler {
+            return handler(executablePath, arguments)
+        }
         return nextResult
     }
 }
@@ -159,5 +165,152 @@ final class PhysicalMountCoordinatorTests: XCTestCase {
         XCTAssertThrowsError(try coordinator.inspectPhysicalPartition(bsdName: "disk4s1")) { error in
             XCTAssertEqual(error as? PhysicalMountCoordinatorError, .authorizationCancelled)
         }
+    }
+
+    func testUsernameValidationRejectsUnsafeCharacters() {
+        XCTAssertTrue(PhysicalMountCoordinator.isValidUsername("ishara"))
+        XCTAssertTrue(PhysicalMountCoordinator.isValidUsername("ishara.lakshan_01"))
+        XCTAssertFalse(PhysicalMountCoordinator.isValidUsername(""))
+        XCTAssertFalse(PhysicalMountCoordinator.isValidUsername("ishara;rm -rf /"))
+        XCTAssertFalse(PhysicalMountCoordinator.isValidUsername("ishara ALL=(ALL) NOPASSWD: ALL"))
+        XCTAssertFalse(PhysicalMountCoordinator.isValidUsername("../root"))
+    }
+
+    func testPasswordlessHelperStatusAndSudoFastPathAndFallback() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("unboundfs-pwless-test-\(UUID().uuidString)")
+        let bundleBin = tempRoot.appendingPathComponent("bundle-bin")
+        let installedBin = tempRoot.appendingPathComponent("installed-bin")
+        try fm.createDirectory(at: bundleBin, withIntermediateDirectories: true)
+        try fm.createDirectory(at: installedBin, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        func writeExecutable(_ url: URL, contents: String) throws {
+            try Data(contents.utf8).write(to: url)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        let bScript = bundleBin.appendingPathComponent("unboundfs-privileged-mount.sh")
+        let bSetup = bundleBin.appendingPathComponent("unboundfs-passwordless-setup.sh")
+        let bInspect = bundleBin.appendingPathComponent("unboundfs-inspect")
+        let bNTFS = bundleBin.appendingPathComponent("ntfs-3g")
+        try writeExecutable(bScript, contents: "#!/bin/bash\necho helper-v1\n")
+        try writeExecutable(bSetup, contents: "#!/bin/bash\necho setup-v1\n")
+        try writeExecutable(bInspect, contents: "inspect-bin-v1")
+        try writeExecutable(bNTFS, contents: "ntfs3g-bin-v1")
+
+        let paths = PrivilegedToolPaths(
+            helperScriptPath: bScript.path,
+            passwordlessSetupScriptPath: bSetup.path,
+            inspectBinaryPath: bInspect.path,
+            ntfs3gBinaryPath: bNTFS.path,
+            installedHelperDir: installedBin.path
+        )
+
+        let runner = CoordinatorMockRunner()
+        let coordinator = PhysicalMountCoordinator(toolPaths: paths, processRunner: runner, verifyExecutables: true)
+
+        // 1. Not installed yet
+        XCTAssertEqual(coordinator.passwordlessHelperStatus(), .notInstalled)
+
+        // 2. Compute deterministic 64-hex SHA-256 fingerprint
+        let fp = try XCTUnwrap(coordinator.computeBundleHelperFingerprint())
+        XCTAssertEqual(fp.count, 64)
+
+        // 3. Install matching mock files into installedBin
+        try writeExecutable(installedBin.appendingPathComponent("unboundfs-privileged-mount.sh"), contents: "#!/bin/bash\necho helper-v1\n")
+        try writeExecutable(installedBin.appendingPathComponent("unboundfs-inspect"), contents: "inspect-bin-v1")
+        try writeExecutable(installedBin.appendingPathComponent("ntfs-3g"), contents: "ntfs3g-bin-v1")
+
+        // Probe succeeds, but fingerprint file missing -> .outdated
+        runner.handler = { exe, args in
+            if exe == "/usr/bin/sudo" && args.last == "version" {
+                return ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_HELPER_OK\n")
+            }
+            return ProcessResult(exitCode: 1, stderr: "unexpected")
+        }
+        XCTAssertEqual(coordinator.passwordlessHelperStatus(), .outdated)
+
+        // Write matching fingerprint -> .installedAndCurrent
+        try "\(fp)\n".write(toFile: paths.installedFingerprintPath, atomically: true, encoding: .utf8)
+        XCTAssertEqual(coordinator.passwordlessHelperStatus(), .installedAndCurrent)
+
+        // 4. Mount R/W routes via `/usr/bin/sudo -n` and NEVER invokes osascript
+        let cleanReport = VolumeSafetyReport(
+            targetPath: "/dev/rdisk4s1",
+            imageSizeBytes: 16_000_000_000,
+            filesystem: .ntfs,
+            verdict: .eligibleForReadWrite,
+            reasons: [],
+            metadata: nil
+        )
+        let cleanJSON = String(decoding: try JSONEncoder().encode(cleanReport), as: UTF8.self)
+
+        runner.recordedCalls.removeAll()
+        runner.handler = { exe, args in
+            if exe == "/usr/bin/sudo" && args.last == "version" {
+                return ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_HELPER_OK\n")
+            }
+            if exe == "/usr/bin/sudo" && args.contains("mount-rw") {
+                return ProcessResult(
+                    exitCode: 0,
+                    stdout: """
+                    UNBOUNDFS_RESULT=MOUNTED_RW
+                    UNBOUNDFS_MOUNT_POINT=/Volumes/ESD-ISO
+                    UNBOUNDFS_REPORT_JSON_BEGIN
+                    \(cleanJSON)
+                    UNBOUNDFS_REPORT_JSON_END
+                    """
+                )
+            }
+            return ProcessResult(exitCode: 1, stderr: "unexpected call: \(exe) \(args)")
+        }
+
+        let mounted = try coordinator.inspectAndRemountReadWrite(
+            bsdName: "disk4s1",
+            volumeName: "ESD-ISO",
+            uid: 501,
+            gid: 20
+        )
+        XCTAssertEqual(mounted, .mountedReadWrite(mountPoint: "/Volumes/ESD-ISO", report: cleanReport))
+        XCTAssertFalse(runner.recordedCalls.contains(where: { $0.executable == "/usr/bin/osascript" }))
+        let mountCall = try XCTUnwrap(runner.recordedCalls.first(where: { $0.arguments.contains("mount-rw") }))
+        XCTAssertEqual(mountCall.executable, "/usr/bin/sudo")
+        XCTAssertEqual(mountCall.arguments.first, "-n")
+        XCTAssertTrue(mountCall.arguments.contains(paths.installedInspectBinaryPath))
+        XCTAssertTrue(mountCall.arguments.contains(paths.installedNTFS3GBinaryPath))
+
+        // 5. Fallback to osascript if sudo -n unexpectedly reports password required
+        runner.recordedCalls.removeAll()
+        runner.handler = { exe, args in
+            if exe == "/usr/bin/sudo" && args.last == "version" {
+                return ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_HELPER_OK\n")
+            }
+            if exe == "/usr/bin/sudo" {
+                return ProcessResult(exitCode: 1, stderr: "sudo: a password is required")
+            }
+            if exe == "/usr/bin/osascript" {
+                return ProcessResult(exitCode: 0, stdout: cleanJSON)
+            }
+            return ProcessResult(exitCode: 1, stderr: "unexpected")
+        }
+        let inspected = try coordinator.inspectPhysicalPartition(bsdName: "disk4s1")
+        XCTAssertEqual(inspected, cleanReport)
+        XCTAssertTrue(runner.recordedCalls.contains(where: { $0.executable == "/usr/bin/osascript" }))
+
+        // 6. Install & Uninstall invoke unboundfs-passwordless-setup.sh via osascript
+        runner.recordedCalls.removeAll()
+        runner.handler = { _, _ in ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_PASSWORDLESS=INSTALLED\n") }
+        try coordinator.installPasswordlessHelper(forUsername: "ishara")
+        let installCall = try XCTUnwrap(runner.recordedCalls.first)
+        XCTAssertEqual(installCall.executable, "/usr/bin/osascript")
+        XCTAssertTrue(installCall.arguments.joined(separator: " ").contains("unboundfs-passwordless-setup.sh"))
+        XCTAssertTrue(installCall.arguments.joined(separator: " ").contains(fp))
+
+        runner.recordedCalls.removeAll()
+        try coordinator.uninstallPasswordlessHelper()
+        let uninstallCall = try XCTUnwrap(runner.recordedCalls.first)
+        XCTAssertEqual(uninstallCall.executable, "/usr/bin/osascript")
+        XCTAssertTrue(uninstallCall.arguments.joined(separator: " ").contains("uninstall"))
     }
 }

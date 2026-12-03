@@ -130,8 +130,20 @@ jobs:
         env:
           UNBOUNDFS_VERSION: "0.1.0-alpha.1"
         run: |
-          chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
+          chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh scripts/unboundfs-passwordless-setup.sh
           ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
+
+      - name: Verify root-locked passwordless helper install, sudo -n probe & clean uninstall on macOS 15
+        run: |
+          BUNDLE_BIN=".build/UnboundFS.app/Contents/Resources/bin"
+          DUMMY_FP="$(printf 'a%.0s' {1..64})"
+          sudo /bin/bash "$BUNDLE_BIN/unboundfs-passwordless-setup.sh" install "$BUNDLE_BIN" "$(whoami)" "$DUMMY_FP"
+          OUT="$(sudo -n /usr/local/libexec/unboundfs/unboundfs-privileged-mount.sh version)"
+          echo "Passwordless probe output: $OUT"
+          test "$OUT" = "UNBOUNDFS_HELPER_OK"
+          sudo /bin/bash "$BUNDLE_BIN/unboundfs-passwordless-setup.sh" uninstall
+          test ! -e /usr/local/libexec/unboundfs
+          sudo test ! -e /etc/sudoers.d/unboundfs
 
       - name: Build and verify standalone Universal macOS DMG installer (hdiutil verify + SHA-256)
         run: |

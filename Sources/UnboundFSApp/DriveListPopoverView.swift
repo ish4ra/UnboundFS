@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #if os(macOS)
+import OpenMacFUSEBackend
 import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
@@ -22,6 +23,10 @@ struct DriveListPopoverView: View {
             if activeTab == .drives {
                 if !viewModel.hasFullDiskAccess && !viewModel.dismissedSetupBanner && !viewModel.needsFullDiskAccessPrompt {
                     firstRunFullDiskAccessCard
+                } else if viewModel.isPrivilegedHelperAvailable &&
+                            viewModel.passwordlessStatus != .installedAndCurrent &&
+                            !viewModel.dismissedPasswordlessBanner {
+                    passwordlessSetupBannerCard
                 }
 
                 if let error = viewModel.errorBanner {
@@ -101,6 +106,7 @@ struct DriveListPopoverView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             viewModel.refreshFullDiskAccessStatus()
+            viewModel.refreshPasswordlessStatus()
         }
     }
 
@@ -237,6 +243,73 @@ struct DriveListPopoverView: View {
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var passwordlessSetupBannerCard: some View {
+        let isOutdated = (viewModel.passwordlessStatus == .outdated)
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "key.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ShearTheme.ember)
+                Text(isOutdated ? "Refresh Passwordless Helper" : "Skip Password Prompts")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Button {
+                    viewModel.dismissPasswordlessSetupBanner()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(
+                isOutdated
+                    ? "UnboundFS was updated. Refresh the root-locked helper once so NTFS mounts stay password-free."
+                    : "Enter your Mac password once to enable Passwordless Mode — future NTFS Read/Write mounts will work instantly with zero password prompts."
+            )
+            .font(.system(size: 10.6))
+            .foregroundStyle(ShearTheme.silver)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                viewModel.enablePasswordlessMode()
+            } label: {
+                HStack(spacing: 6) {
+                    if viewModel.isUpdatingPasswordlessHelper {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                    } else {
+                        Image(systemName: isOutdated ? "arrow.clockwise" : "bolt.shield.fill")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    Text(
+                        viewModel.isUpdatingPasswordlessHelper
+                            ? "Setting up…"
+                            : (isOutdated ? "Refresh Helper (1-Time)" : "Enable Passwordless Mode (1-Time)")
+                    )
+                    .font(.system(size: 11, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.ember)
+                .foregroundStyle(ShearTheme.ink)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isUpdatingPasswordlessHelper)
+        }
+        .padding(10)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.40), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }

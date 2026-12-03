@@ -67,7 +67,11 @@ chmod +x "$APP_BUNDLE/Contents/MacOS/UnboundFS"
 
 cp -f "$INSPECT_BIN" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-inspect"
 cp -f "$REPO_ROOT/scripts/unboundfs-privileged-mount.sh" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-privileged-mount.sh"
-chmod +x "$APP_BUNDLE/Contents/Resources/bin/unboundfs-inspect" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-privileged-mount.sh"
+cp -f "$REPO_ROOT/scripts/unboundfs-passwordless-setup.sh" "$APP_BUNDLE/Contents/Resources/bin/unboundfs-passwordless-setup.sh"
+chmod +x \
+    "$APP_BUNDLE/Contents/Resources/bin/unboundfs-inspect" \
+    "$APP_BUNDLE/Contents/Resources/bin/unboundfs-privileged-mount.sh" \
+    "$APP_BUNDLE/Contents/Resources/bin/unboundfs-passwordless-setup.sh"
 
 # Preserve approved Shear visual assets byte-for-byte
 cp -f "$REPO_ROOT/design/brand/app-icon/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #if os(macOS)
+import OpenMacFUSEBackend
 import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
 
-/// Settings, In-App Updates (Stable / Beta channels), Launch at Login, and 1-Click Diagnostics panel.
+/// Settings, In-App Updates (Stable / Beta channels), Launch at Login, Passwordless Mode, and 1-Click Diagnostics panel.
 struct SettingsAndDiagnosticsView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
     let onClose: () -> Void
@@ -31,6 +32,7 @@ struct SettingsAndDiagnosticsView: View {
 
             updatesCard
             generalSettingsCard
+            passwordlessModeCard
             diagnosticsCard
         }
     }
@@ -319,6 +321,159 @@ struct SettingsAndDiagnosticsView: View {
                 .stroke(ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    // MARK: - Passwordless Mode (1-Time Root Helper)
+
+    private var passwordlessModeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: viewModel.passwordlessStatus == .installedAndCurrent ? "lock.open.fill" : "key.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("Passwordless Mode")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                }
+                Spacer()
+                passwordlessStatusBadge
+            }
+
+            Text(passwordlessDescription)
+                .font(.system(size: 10.5))
+                .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if viewModel.isUpdatingPasswordlessHelper {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                    Text("Updating helper…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ShearTheme.silver)
+                }
+                .padding(.vertical, 2)
+            } else {
+                switch viewModel.passwordlessStatus {
+                case .notInstalled:
+                    Button {
+                        viewModel.enablePasswordlessMode()
+                    } label: {
+                        Label("Enable Passwordless Mode (1-Time)", systemImage: "bolt.shield.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(ShearTheme.ember)
+                            .foregroundStyle(ShearTheme.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!viewModel.isPrivilegedHelperAvailable)
+
+                case .outdated:
+                    HStack(spacing: 7) {
+                        Button {
+                            viewModel.enablePasswordlessMode()
+                        } label: {
+                            Label("Refresh Helper", systemImage: "arrow.clockwise")
+                                .font(.system(size: 11.2, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(ShearTheme.ember)
+                                .foregroundStyle(ShearTheme.ink)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button("Remove") {
+                            viewModel.disablePasswordlessMode()
+                        }
+                        .font(.system(size: 11.2, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .buttonStyle(.plain)
+                    }
+
+                case .installedAndCurrent:
+                    Button {
+                        viewModel.disablePasswordlessMode()
+                    } label: {
+                        Label("Remove Passwordless Mode", systemImage: "trash")
+                            .font(.system(size: 11.2, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var passwordlessStatusBadge: some View {
+        let label: String
+        let fg: Color
+        let bg: Color
+        switch viewModel.passwordlessStatus {
+        case .installedAndCurrent:
+            label = "Active"
+            fg = ShearTheme.statusGreen
+            bg = ShearTheme.statusGreen.opacity(0.16)
+        case .outdated:
+            label = "Refresh Needed"
+            fg = ShearTheme.reversedEmber
+            bg = ShearTheme.ember.opacity(0.18)
+        case .notInstalled:
+            label = "Off"
+            fg = ShearTheme.steel
+            bg = ShearTheme.graphite
+        }
+
+        return Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(bg)
+            .overlay(
+                Capsule()
+                    .stroke(ShearTheme.cardStroke, lineWidth: 1)
+            )
+            .clipShape(Capsule())
+    }
+
+    private var passwordlessDescription: String {
+        switch viewModel.passwordlessStatus {
+        case .installedAndCurrent:
+            return "Root-locked helper is active in /usr/local/libexec/unboundfs. Enabling Read/Write, switching to Read-Only, and Safe Eject require zero password prompts."
+        case .outdated:
+            return "UnboundFS was updated. Refresh the root-locked helper once to keep zero-password mounting active."
+        case .notInstalled:
+            return "Enter your Mac password once to install a root-locked helper (/usr/local/libexec/unboundfs + visudo-checked sudoers rule). No background daemon; removable anytime."
+        }
     }
 
     // MARK: - Diagnostics & Bug Report Card

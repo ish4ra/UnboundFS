@@ -9,12 +9,23 @@ public enum PhysicalRemountOutcome: Sendable, Equatable {
     case blockedBySafetyGate(report: VolumeSafetyReport)
 }
 
+/// Status of the optional 1-time root-locked passwordless helper installation.
+public enum PasswordlessHelperStatus: Sendable, Equatable {
+    /// Not installed or sudoers rule is inactive (each action prompts for admin password).
+    case notInstalled
+    /// Installed under `/usr/local/libexec/unboundfs` and matches the current app bundle's SHA-256 fingerprint.
+    case installedAndCurrent
+    /// Installed previously, but the app bundle was updated with newer helpers and needs a 1-time refresh.
+    case outdated
+}
+
 /// Errors raised by `PhysicalMountCoordinator` when validating inputs or invoking
 /// macOS administrator authorization.
 public enum PhysicalMountCoordinatorError: Error, Equatable, CustomStringConvertible {
     case invalidExternalPartitionName(String)
     case invalidExternalWholeDiskName(String)
     case invalidMountPoint(String)
+    case invalidUsername(String)
     case missingBundledTool(path: String)
     case authorizationCancelled
     case helperFailed(exitCode: Int32, message: String)
@@ -28,6 +39,8 @@ public enum PhysicalMountCoordinatorError: Error, Equatable, CustomStringConvert
             return "Refused unsafe or internal whole-disk identifier '\(name)'."
         case .invalidMountPoint(let path):
             return "Refused unsafe mount point '\(path)'. Managed mounts must reside directly under /Volumes/."
+        case .invalidUsername(let user):
+            return "Refused invalid macOS username '\(user)'."
         case .missingBundledTool(let path):
             return "Required bundled helper is missing or not executable: \(path)"
         case .authorizationCancelled:
@@ -46,20 +59,50 @@ public enum PhysicalMountCoordinatorError: Error, Equatable, CustomStringConvert
 /// Locations of the bundled binaries required for physical NTFS mount management.
 public struct PrivilegedToolPaths: Sendable, Equatable {
     public let helperScriptPath: String
+    public let passwordlessSetupScriptPath: String
     public let inspectBinaryPath: String
     public let ntfs3gBinaryPath: String
     public let osascriptPath: String
+    public let sudoPath: String
+    public let installedHelperDir: String
 
     public init(
         helperScriptPath: String,
+        passwordlessSetupScriptPath: String? = nil,
         inspectBinaryPath: String,
         ntfs3gBinaryPath: String,
-        osascriptPath: String = "/usr/bin/osascript"
+        osascriptPath: String = "/usr/bin/osascript",
+        sudoPath: String = "/usr/bin/sudo",
+        installedHelperDir: String = "/usr/local/libexec/unboundfs"
     ) {
         self.helperScriptPath = helperScriptPath
+        if let passwordlessSetupScriptPath {
+            self.passwordlessSetupScriptPath = passwordlessSetupScriptPath
+        } else {
+            let dir = URL(fileURLWithPath: helperScriptPath).deletingLastPathComponent()
+            self.passwordlessSetupScriptPath = dir.appendingPathComponent("unboundfs-passwordless-setup.sh").path
+        }
         self.inspectBinaryPath = inspectBinaryPath
         self.ntfs3gBinaryPath = ntfs3gBinaryPath
         self.osascriptPath = osascriptPath
+        self.sudoPath = sudoPath
+        self.installedHelperDir = installedHelperDir
+    }
+
+    public var installedHelperScriptPath: String {
+        URL(fileURLWithPath: installedHelperDir).appendingPathComponent("unboundfs-privileged-mount.sh").path
+    }
+
+    public var installedInspectBinaryPath: String {
+        URL(fileURLWithPath: installedHelperDir).appendingPathComponent("unboundfs-inspect").path
+    }
+
+    public var installedNTFS3GBinaryPath: String {
+        URL(fileURLWithPath: installedHelperDir).appendingPathComponent("ntfs-3g").path
+    }
+
+    public var installedFingerprintPath: String {
+        URL(fileURLWithPath: installedHelperDir).appendingPathComponent("helper.fingerprint").path
     }
 
     /// Resolves bundled helpers inside `UnboundFS.app/Contents/Resources/bin/`.
@@ -68,6 +111,7 @@ public struct PrivilegedToolPaths: Sendable, Equatable {
         let binDir = resourceURL.appendingPathComponent("bin", isDirectory: true)
         return PrivilegedToolPaths(
             helperScriptPath: binDir.appendingPathComponent("unboundfs-privileged-mount.sh").path,
+            passwordlessSetupScriptPath: binDir.appendingPathComponent("unboundfs-passwordless-setup.sh").path,
             inspectBinaryPath: binDir.appendingPathComponent("unboundfs-inspect").path,
             ntfs3gBinaryPath: binDir.appendingPathComponent("ntfs-3g").path
         )
@@ -262,6 +306,107 @@ public struct PhysicalMountCoordinator: Sendable {
         ])
     }
 
+    /// Accepts strict POSIX usernames (`[A-Za-z0-9._-]+`, 1–64 chars).
+    public static func isValidUsername(_ username: String) -> Bool {
+        guard !username.isEmpty, username.count <= 64 else { return false }
+        return username.unicodeScalars.allSatisfy { scalar in
+            let v = scalar.value
+            return (v >= 0x30 && v <= 0x39) // 0-9
+                || (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || v == 0x2E // .
+                || v == 0x5F // _
+                || v == 0x2D // -
+        }
+    }
+
+    /// Computes a deterministic 64-character SHA-256 fingerprint across the three bundled
+    /// privileged helper files so app updates automatically detect when the root-locked
+    /// helper under `/usr/local/libexec/unboundfs` needs a 1-time refresh.
+    public func computeBundleHelperFingerprint() -> String? {
+        guard let hScript = try? PureSHA256.hexDigest(ofFileAt: toolPaths.helperScriptPath),
+              let hInspect = try? PureSHA256.hexDigest(ofFileAt: toolPaths.inspectBinaryPath),
+              let hNTFS3G = try? PureSHA256.hexDigest(ofFileAt: toolPaths.ntfs3gBinaryPath) else {
+            return nil
+        }
+        return PureSHA256.hexDigest(of: Data("\(hScript):\(hInspect):\(hNTFS3G)".utf8))
+    }
+
+    /// Probes whether the root-locked passwordless helper is installed, authorized via
+    /// `/etc/sudoers.d/unboundfs` (`sudo -n`), and matches this app bundle's exact SHA-256.
+    public func passwordlessHelperStatus() -> PasswordlessHelperStatus {
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: toolPaths.installedHelperScriptPath),
+              fm.isExecutableFile(atPath: toolPaths.installedInspectBinaryPath),
+              fm.isExecutableFile(atPath: toolPaths.installedNTFS3GBinaryPath) else {
+            return .notInstalled
+        }
+
+        // Verify passwordless sudo -n is genuinely active via the read-only `version` probe.
+        guard let probe = try? processRunner.run(
+            executablePath: toolPaths.sudoPath,
+            arguments: ["-n", toolPaths.installedHelperScriptPath, "version"],
+            environment: [:]
+        ), probe.exitCode == 0, probe.stdout.contains("UNBOUNDFS_HELPER_OK") else {
+            return .notInstalled
+        }
+
+        guard let installedFP = try? String(contentsOfFile: toolPaths.installedFingerprintPath, encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+              let bundleFP = computeBundleHelperFingerprint(),
+              !installedFP.isEmpty,
+              installedFP == bundleFP else {
+            return .outdated
+        }
+
+        return .installedAndCurrent
+    }
+
+    /// Installs (or refreshes) the root-locked passwordless helper under `/usr/local/libexec/unboundfs`
+    /// and a strictly scoped, `visudo`-validated `/etc/sudoers.d/unboundfs` rule via a single
+    /// macOS administrator prompt.
+    public func installPasswordlessHelper(forUsername username: String = ProcessInfo.processInfo.userName) throws {
+        guard Self.isValidUsername(username) else {
+            throw PhysicalMountCoordinatorError.invalidUsername(username)
+        }
+        if verifyExecutables {
+            let fm = FileManager.default
+            if !fm.isExecutableFile(atPath: toolPaths.passwordlessSetupScriptPath) {
+                throw PhysicalMountCoordinatorError.missingBundledTool(path: toolPaths.passwordlessSetupScriptPath)
+            }
+            try verifyRequiredTools(requireNTFS3G: true)
+        }
+        guard let fingerprint = computeBundleHelperFingerprint() else {
+            throw PhysicalMountCoordinatorError.missingBundledTool(path: toolPaths.helperScriptPath)
+        }
+
+        let bundleBinDir = URL(fileURLWithPath: toolPaths.helperScriptPath).deletingLastPathComponent().path
+        _ = try runViaAppleScriptAdmin(shellArgs: [
+            "/bin/bash",
+            toolPaths.passwordlessSetupScriptPath,
+            "install",
+            bundleBinDir,
+            username,
+            fingerprint
+        ])
+    }
+
+    /// Cleanly removes `/etc/sudoers.d/unboundfs` and `/usr/local/libexec/unboundfs` via macOS
+    /// administrator authorization, restoring per-action password prompts.
+    public func uninstallPasswordlessHelper() throws {
+        if verifyExecutables {
+            let fm = FileManager.default
+            if !fm.isExecutableFile(atPath: toolPaths.passwordlessSetupScriptPath) {
+                throw PhysicalMountCoordinatorError.missingBundledTool(path: toolPaths.passwordlessSetupScriptPath)
+            }
+        }
+        _ = try runViaAppleScriptAdmin(shellArgs: [
+            "/bin/bash",
+            toolPaths.passwordlessSetupScriptPath,
+            "uninstall"
+        ])
+    }
+
     // MARK: - Output Parsing & Execution
 
     internal static func parseRemountHelperOutput(_ stdout: String) throws -> PhysicalRemountOutcome {
@@ -329,7 +474,40 @@ public struct PhysicalMountCoordinator: Sendable {
     }
 
     private func runPrivilegedHelper(arguments: [String]) throws -> String {
-        let shellArgs = ["/bin/bash", toolPaths.helperScriptPath] + arguments
+        // Fast path: if the root-locked passwordless helper is installed and matches this
+        // app bundle's SHA-256 fingerprint, invoke it directly via `sudo -n` with zero prompts.
+        if passwordlessHelperStatus() == .installedAndCurrent {
+            let rewrittenArgs = arguments.map { arg -> String in
+                if arg == toolPaths.inspectBinaryPath {
+                    return toolPaths.installedInspectBinaryPath
+                }
+                if arg == toolPaths.ntfs3gBinaryPath {
+                    return toolPaths.installedNTFS3GBinaryPath
+                }
+                return arg
+            }
+
+            let sudoResult = try processRunner.run(
+                executablePath: toolPaths.sudoPath,
+                arguments: ["-n", toolPaths.installedHelperScriptPath] + rewrittenArgs,
+                environment: [:]
+            )
+
+            if sudoResult.exitCode == 0 {
+                return sudoResult.stdout
+            }
+
+            let sudoNeedsPassword = sudoResult.stderr.localizedCaseInsensitiveContains("a password is required")
+                || sudoResult.stderr.localizedCaseInsensitiveContains("no tty present")
+            if !sudoNeedsPassword {
+                throw PhysicalMountCoordinatorError.helperFailed(exitCode: sudoResult.exitCode, message: sudoResult.stderr)
+            }
+        }
+
+        return try runViaAppleScriptAdmin(shellArgs: ["/bin/bash", toolPaths.helperScriptPath] + arguments)
+    }
+
+    private func runViaAppleScriptAdmin(shellArgs: [String]) throws -> String {
         let script = Self.buildAppleScriptCommand(shellArgs: shellArgs)
 
         let result = try processRunner.run(
