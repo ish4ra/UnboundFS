@@ -126,24 +126,30 @@ PY
 hdiutil detach "$HIBER_DEV" >/dev/null
 HIBER_DEV=""
 
-echo "==> [4/4] Verifying live OpenMacFUSE + ntfs-3g Read/Write mount on real $CLEAN_RDEV..."
+echo "==> [4/4] Verifying live OpenMacFUSE + ntfs-3g Read/Write mount on real $CLEAN_DEV..."
 export OPENMACFUSE_LOG="/tmp/unboundfs-openmacfuse-rawdev.log"
 rm -f "$OPENMACFUSE_LOG"
 
 MOUNT_UID="$(id -u)"
 MOUNT_GID="$(id -g)"
 MOUNT_OPTS="rw,windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=UBFS_RAWDEV"
+NTFS3G_ERR_FILE="$WORK_DIR/ntfs3g.err"
 
-if ! sudo "$NTFS3G_BIN" -o "$MOUNT_OPTS" "$CLEAN_RDEV" "$MNT_DIR"; then
-    echo "::error::ntfs-3g failed to mount ${CLEAN_RDEV} at ${MNT_DIR}"
+if ! sudo "$NTFS3G_BIN" -o "$MOUNT_OPTS" "$CLEAN_DEV" "$MNT_DIR" >"$NTFS3G_ERR_FILE" 2>&1; then
+    COMPACT_ERR="$(tr '\n' ' ' < "$NTFS3G_ERR_FILE" | cut -c1-800)"
+    echo "::error::ntfs-3g failed to mount ${CLEAN_DEV} at ${MNT_DIR}: ${COMPACT_ERR}"
+    cat "$NTFS3G_ERR_FILE" >&2
+    if [[ -f "$OPENMACFUSE_LOG" ]]; then
+        cat "$OPENMACFUSE_LOG" >&2
+    fi
     exit 1
 fi
 MOUNTED=1
 
-printf 'Verified on real macOS /dev/rdisk*!\n' > "$MNT_DIR/rawdev-check.txt"
+printf 'Verified on real macOS /dev/disk*!\n' > "$MNT_DIR/rawdev-check.txt"
 ACTUAL="$(cat "$MNT_DIR/rawdev-check.txt")"
-if [[ "$ACTUAL" != "Verified on real macOS /dev/rdisk*!" ]]; then
-    echo "::error::read-back mismatch on ${CLEAN_RDEV}: ${ACTUAL}"
+if [[ "$ACTUAL" != "Verified on real macOS /dev/disk*!" ]]; then
+    echo "::error::read-back mismatch on ${CLEAN_DEV}: ${ACTUAL}"
     exit 1
 fi
 
@@ -160,5 +166,5 @@ with open(sys.argv[1], "r", encoding="utf-8") as f:
     report = json.load(f)
 assert report["verdict"] == "eligibleForReadWrite", f"Post-unmount volume not clean: {report}"
 assert report["reasons"] == [], f"Unexpected post-unmount reasons: {report['reasons']}"
-print("PASS: Real /dev/rdisk* R/W mount, write/read-back, clean unmount, and post-unmount inspection succeeded!")
+print("PASS: Real /dev/disk* R/W mount, write/read-back, clean unmount, and /dev/rdisk* post-unmount inspection succeeded!")
 PY
