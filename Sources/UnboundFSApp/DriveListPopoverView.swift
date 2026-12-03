@@ -87,7 +87,7 @@ struct DriveListPopoverView: View {
                     }
                 }
             }
-            .frame(maxHeight: 390)
+            .frame(maxHeight: 440)
 
             Divider()
                 .overlay(ShearTheme.cardStroke)
@@ -520,8 +520,10 @@ struct DriveListPopoverView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.paper)
                     Text("/dev/\(drive.id) · NTFS · \(managedRW != nil ? "Read/Write (OpenMacFUSE)" : (drive.isMounted ? "Read-Only (macOS)" : "Unmounted"))")
-                        .font(.system(size: 11, design: .monospaced))
+                        .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(managedRW != nil ? ShearTheme.reversedEmber : ShearTheme.steel)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
 
                 Spacer()
@@ -566,6 +568,10 @@ struct DriveListPopoverView: View {
                             .padding(.vertical, 5)
                             .background(ShearTheme.graphite)
                             .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                            )
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -582,6 +588,10 @@ struct DriveListPopoverView: View {
                             .padding(.vertical, 5)
                             .background(ShearTheme.graphite)
                             .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                            )
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     }
                     .buttonStyle(.plain)
@@ -611,6 +621,10 @@ struct DriveListPopoverView: View {
                         .padding(.vertical, 5)
                         .background(ShearTheme.graphite)
                         .foregroundStyle(ShearTheme.silver)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)

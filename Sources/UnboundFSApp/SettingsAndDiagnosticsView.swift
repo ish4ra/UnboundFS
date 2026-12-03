@@ -264,15 +264,15 @@ struct SettingsAndDiagnosticsView: View {
         }
     }
 
-    // MARK: - General Settings (Launch at Login)
+    // MARK: - General Settings (Startup & Behavior)
 
     private var generalSettingsCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "power.circle.fill")
                     .font(.system(size: 12.5))
                     .foregroundStyle(ShearTheme.ember)
-                Text("Startup")
+                Text("Startup & Behavior")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
             }
@@ -282,6 +282,16 @@ struct SettingsAndDiagnosticsView: View {
                 set: { viewModel.setLaunchAtLogin($0) }
             )) {
                 Text("Launch UnboundFS at login")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            .toggleStyle(ShearEmberToggleStyle())
+
+            Toggle(isOn: Binding(
+                get: { viewModel.openInFinderOnMount },
+                set: { viewModel.setOpenInFinderOnMount($0) }
+            )) {
+                Text("Open drive in Finder after enabling R/W")
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.silver)
             }
