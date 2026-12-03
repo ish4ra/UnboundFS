@@ -2,6 +2,7 @@
 
 #if os(macOS)
 import AppKit
+import OpenMacFUSEBackend
 import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
@@ -341,7 +342,9 @@ private struct DrivePlugInPromptView: View {
 
                 Button {
                     hasAttemptedEnable = true
-                    NSApp.activate(ignoringOtherApps: true)
+                    if viewModel.passwordlessStatus != .installedAndCurrent {
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                     viewModel.confirmRecoverAndEnableReadWrite(drive)
                 } label: {
                     Text("Recover & Enable R/W")
@@ -379,7 +382,9 @@ private struct DrivePlugInPromptView: View {
                 if effectiveReport == nil {
                     Button {
                         hasAttemptedEnable = true
-                        NSApp.activate(ignoringOtherApps: true)
+                        if viewModel.passwordlessStatus != .installedAndCurrent {
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
                         viewModel.confirmEnableReadWrite(drive)
                     } label: {
                         Text("Try Again")
@@ -417,7 +422,9 @@ private struct DrivePlugInPromptView: View {
 
                 Button {
                     hasAttemptedEnable = true
-                    NSApp.activate(ignoringOtherApps: true)
+                    if viewModel.passwordlessStatus != .installedAndCurrent {
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
                     viewModel.confirmEnableReadWrite(drive)
                 } label: {
                     Label("Enable Read/Write", systemImage: "pencil.line")

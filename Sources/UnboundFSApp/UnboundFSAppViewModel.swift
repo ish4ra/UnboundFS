@@ -24,6 +24,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMount"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
+        static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
@@ -36,6 +37,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var checkUpdatesOnLaunch: Bool
     @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var promptOnDriveConnect: Bool
+    @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
+    @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
@@ -44,6 +47,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published var needsFullDiskAccessPrompt: Bool = false
     @Published private(set) var hasFullDiskAccess: Bool = true
     @Published var dismissedSetupBanner: Bool = false
+    @Published var dismissedPasswordlessBanner: Bool = false
     @Published var statusBanner: String?
     @Published var errorBanner: String?
 
@@ -95,6 +99,8 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.promptOnDriveConnect = true
         }
 
+        self.dismissedPasswordlessBanner = defaults.bool(forKey: DefaultsKeys.dismissedPasswordlessBanner)
+
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
@@ -102,6 +108,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         installSleepWakeObservers()
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
+        refreshPasswordlessStatus()
 
         if self.checkUpdatesOnLaunch {
             checkForUpdates(manual: false)
@@ -150,6 +157,95 @@ final class UnboundFSAppViewModel: ObservableObject {
             plugInPromptController.dismiss()
         }
         log("settings", "Prompt on external NTFS plug-in set to \(enabled)")
+    }
+
+    func dismissPasswordlessSetupBanner() {
+        dismissedPasswordlessBanner = true
+        UserDefaults.standard.set(true, forKey: DefaultsKeys.dismissedPasswordlessBanner)
+    }
+
+    func refreshPasswordlessStatus() {
+        guard let coordinator else {
+            passwordlessStatus = .notInstalled
+            return
+        }
+        Task.detached(priority: .utility) {
+            let status = coordinator.passwordlessHelperStatus()
+            await MainActor.run {
+                self.passwordlessStatus = status
+            }
+        }
+    }
+
+    func enablePasswordlessMode() {
+        guard !isUpdatingPasswordlessHelper else { return }
+        guard let coordinator else {
+            errorBanner = "Bundled mount helpers are unavailable when running outside UnboundFS.app."
+            return
+        }
+
+        isUpdatingPasswordlessHelper = true
+        errorBanner = nil
+        statusBanner = "Installing root-locked passwordless helper (enter your Mac password once)…"
+        log("passwordless", "Requesting 1-time administrator setup for passwordless helper")
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                try coordinator.installPasswordlessHelper()
+                let updatedStatus = coordinator.passwordlessHelperStatus()
+                await MainActor.run {
+                    self.passwordlessStatus = updatedStatus
+                    self.isUpdatingPasswordlessHelper = false
+                    if updatedStatus == .installedAndCurrent {
+                        self.log("passwordless", "Passwordless helper installed and verified via sudo -n")
+                        self.statusBanner = "Passwordless Mode enabled! Future NTFS Read/Write mounts will not ask for your password."
+                        self.errorBanner = nil
+                    } else {
+                        self.log("passwordless", "Helper installed but probe returned \(updatedStatus)")
+                        self.errorBanner = "Helper was installed, but sudo verification did not confirm active passwordless access."
+                        self.statusBanner = nil
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUpdatingPasswordlessHelper = false
+                    self.log("passwordless", "Passwordless setup failed: \(error)")
+                    self.errorBanner = "\(error)"
+                    self.statusBanner = nil
+                }
+            }
+        }
+    }
+
+    func disablePasswordlessMode() {
+        guard !isUpdatingPasswordlessHelper else { return }
+        guard let coordinator else { return }
+
+        isUpdatingPasswordlessHelper = true
+        errorBanner = nil
+        statusBanner = "Removing Passwordless Mode helper and sudoers rule…"
+        log("passwordless", "Requesting removal of passwordless helper")
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                try coordinator.uninstallPasswordlessHelper()
+                let updatedStatus = coordinator.passwordlessHelperStatus()
+                await MainActor.run {
+                    self.passwordlessStatus = updatedStatus
+                    self.isUpdatingPasswordlessHelper = false
+                    self.log("passwordless", "Passwordless helper removed cleanly")
+                    self.statusBanner = "Passwordless Mode removed. UnboundFS will ask for your password per action."
+                    self.errorBanner = nil
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUpdatingPasswordlessHelper = false
+                    self.log("passwordless", "Passwordless removal failed: \(error)")
+                    self.errorBanner = "\(error)"
+                    self.statusBanner = nil
+                }
+            }
+        }
     }
 
     func refreshFullDiskAccessStatus() {

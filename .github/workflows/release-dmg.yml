@@ -49,7 +49,7 @@ jobs:
         env:
           UNBOUNDFS_VERSION: ${{ inputs.version }}
         run: |
-          chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh
+          chmod +x scripts/package-app-bundle.sh scripts/unboundfs-privileged-mount.sh scripts/unboundfs-passwordless-setup.sh
           ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
 
       - name: Build and verify standalone Universal UDZO DMG + SHA-256

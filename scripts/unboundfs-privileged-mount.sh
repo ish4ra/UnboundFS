@@ -10,6 +10,8 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+INSTALLED_HELPER_DIR="/usr/local/libexec/unboundfs"
 ACTION="${1:-}"
 
 validate_partition_bsd() {
@@ -41,6 +43,58 @@ validate_mount_point() {
     fi
 }
 
+validate_volume_name() {
+    local name="$1"
+    local pattern='^[A-Za-z0-9._ -]+$'
+    if [[ -z "$name" || "${#name}" -gt 64 || "$name" == "." || "$name" == ".." ]]; then
+        echo "Refused invalid volume name: $name" >&2
+        exit 64
+    fi
+    if [[ ! "$name" =~ $pattern ]]; then
+        echo "Refused unsafe characters in volume name: $name" >&2
+        exit 64
+    fi
+}
+
+validate_uid_gid() {
+    local req_uid="$1"
+    local req_gid="$2"
+    if [[ ! "$req_uid" =~ ^[0-9]+$ || ! "$req_gid" =~ ^[0-9]+$ ]]; then
+        echo "Invalid numeric uid/gid" >&2
+        exit 64
+    fi
+    if [[ "$req_uid" -eq 0 ]]; then
+        echo "Refused root uid=0 mount ownership" >&2
+        exit 64
+    fi
+    if [[ -n "${SUDO_UID:-}" && "$req_uid" != "${SUDO_UID}" ]]; then
+        echo "Refused mismatched uid under sudo (expected ${SUDO_UID}, got ${req_uid})" >&2
+        exit 64
+    fi
+    if [[ -n "${SUDO_GID:-}" && "$req_gid" != "${SUDO_GID}" ]]; then
+        echo "Refused mismatched gid under sudo (expected ${SUDO_GID}, got ${req_gid})" >&2
+        exit 64
+    fi
+}
+
+resolve_inspect_bin() {
+    local requested="$1"
+    if [[ "$SCRIPT_DIR" == "$INSTALLED_HELPER_DIR" ]]; then
+        printf '%s' "${INSTALLED_HELPER_DIR}/unboundfs-inspect"
+    else
+        printf '%s' "$requested"
+    fi
+}
+
+resolve_ntfs3g_bin() {
+    local requested="$1"
+    if [[ "$SCRIPT_DIR" == "$INSTALLED_HELPER_DIR" ]]; then
+        printf '%s' "${INSTALLED_HELPER_DIR}/ntfs-3g"
+    else
+        printf '%s' "$requested"
+    fi
+}
+
 allocate_mount_point() {
     local base_name="$1"
     local uid="$2"
@@ -63,8 +117,12 @@ allocate_mount_point() {
 }
 
 case "$ACTION" in
+    version)
+        echo "UNBOUNDFS_HELPER_OK"
+        ;;
+
     inspect)
-        INSPECT_BIN="${2:?missing inspect binary}"
+        INSPECT_BIN="$(resolve_inspect_bin "${2:?missing inspect binary}")"
         BSD_NAME="${3:?missing partition BSD name}"
         validate_partition_bsd "$BSD_NAME"
         if [[ ! -x "$INSPECT_BIN" ]]; then
@@ -99,18 +157,16 @@ case "$ACTION" in
         ;;
 
     mount-rw|mount-rw-recover)
-        INSPECT_BIN="${2:?missing inspect binary}"
-        NTFS3G_BIN="${3:?missing ntfs-3g binary}"
+        INSPECT_BIN="$(resolve_inspect_bin "${2:?missing inspect binary}")"
+        NTFS3G_BIN="$(resolve_ntfs3g_bin "${3:?missing ntfs-3g binary}")"
         BSD_NAME="${4:?missing partition BSD name}"
         SAFE_VOLNAME="${5:?missing volume name}"
         MOUNT_UID="${6:?missing uid}"
         MOUNT_GID="${7:?missing gid}"
 
         validate_partition_bsd "$BSD_NAME"
-        if [[ ! "$MOUNT_UID" =~ ^[0-9]+$ || ! "$MOUNT_GID" =~ ^[0-9]+$ ]]; then
-            echo "Invalid numeric uid/gid" >&2
-            exit 64
-        fi
+        validate_volume_name "$SAFE_VOLNAME"
+        validate_uid_gid "$MOUNT_UID" "$MOUNT_GID"
         if [[ ! -x "$INSPECT_BIN" || ! -x "$NTFS3G_BIN" ]]; then
             echo "Bundled inspect or ntfs-3g binary missing/not executable" >&2
             exit 65
