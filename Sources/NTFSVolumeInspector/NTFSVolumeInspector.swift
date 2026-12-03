@@ -14,6 +14,38 @@ public struct NTFSVolumeInspector: VolumeInspecting {
         let reader: ReadOnlyImageReader
         do {
             reader = try ReadOnlyImageReader(path: imagePath)
+        } catch ReadOnlyImageReader.ReadError.permissionDenied(let err) where imagePath.hasPrefix("/dev/") {
+            return VolumeSafetyReport(
+                targetPath: imagePath,
+                imageSizeBytes: 0,
+                filesystem: .unknown,
+                verdict: .refused,
+                defaultMountPolicy: .default,
+                reasons: [
+                    SafetyReason(
+                        code: .fullDiskAccessRequired,
+                        summary: "macOS blocked raw disk access to \(imagePath) (errno \(err)). Full Disk Access is required.",
+                        remediation: "Open System Settings → Privacy & Security → Full Disk Access, enable UnboundFS (toggle off and back on after updates), quit and reopen UnboundFS, then try again."
+                    )
+                ],
+                metadata: nil
+            )
+        } catch ReadOnlyImageReader.ReadError.deviceBusy(let err) {
+            return VolumeSafetyReport(
+                targetPath: imagePath,
+                imageSizeBytes: 0,
+                filesystem: .unknown,
+                verdict: .refused,
+                defaultMountPolicy: .default,
+                reasons: [
+                    SafetyReason(
+                        code: .deviceBusy,
+                        summary: "Disk device \(imagePath) is currently busy (errno \(err)).",
+                        remediation: "Close any open Finder windows or apps using this drive and try again."
+                    )
+                ],
+                metadata: nil
+            )
         } catch {
             return VolumeSafetyReport(
                 targetPath: imagePath,

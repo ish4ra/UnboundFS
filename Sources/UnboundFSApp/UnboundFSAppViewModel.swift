@@ -36,6 +36,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
     @Published var pendingQuitConfirmation: Bool = false
+    @Published var needsFullDiskAccessPrompt: Bool = false
     @Published var statusBanner: String?
     @Published var errorBanner: String?
 
@@ -130,6 +131,13 @@ final class UnboundFSAppViewModel: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
     }
 
+    func openFullDiskAccessSettings() {
+        log("permissions", "Opening macOS Full Disk Access settings pane")
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     func inspectPhysicalDrive(_ drive: DetectedDrive) {
         guard busyDriveID == nil else { return }
         guard let coordinator else {
@@ -139,6 +147,7 @@ final class UnboundFSAppViewModel: ObservableObject {
 
         busyDriveID = drive.id
         errorBanner = nil
+        needsFullDiskAccessPrompt = false
         statusBanner = "Inspecting \(drive.volumeName) strictly read-only…"
         log("inspect", "Starting raw O_RDONLY inspection for /dev/\(drive.id)")
 
@@ -148,7 +157,13 @@ final class UnboundFSAppViewModel: ObservableObject {
                 await MainActor.run {
                     self.inspectedReportsByBSD[drive.id] = report
                     self.log("inspect", "/dev/\(drive.id) verdict=\(report.verdict.rawValue) reasons=\(report.reasons.map(\.code.rawValue))")
-                    self.statusBanner = "Read-only inspection complete for \(drive.volumeName): \(report.verdict.rawValue)."
+                    if report.reasons.contains(where: { $0.code == .fullDiskAccessRequired }) {
+                        self.needsFullDiskAccessPrompt = true
+                        self.errorBanner = "Full Disk Access is required to inspect \(drive.volumeName). Enable UnboundFS in System Settings → Privacy & Security → Full Disk Access, then quit and reopen UnboundFS."
+                        self.statusBanner = nil
+                    } else {
+                        self.statusBanner = "Read-only inspection complete for \(drive.volumeName): \(report.verdict.rawValue)."
+                    }
                     self.busyDriveID = nil
                 }
             } catch {
@@ -177,6 +192,7 @@ final class UnboundFSAppViewModel: ObservableObject {
 
         busyDriveID = drive.id
         errorBanner = nil
+        needsFullDiskAccessPrompt = false
         statusBanner = "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
         log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName))")
 
@@ -200,12 +216,14 @@ final class UnboundFSAppViewModel: ObservableObject {
                             safetyReport: report
                         )
                         self.inspectedReportsByBSD[drive.id] = report
+                        self.needsFullDiskAccessPrompt = false
                         self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint)")
                         self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
                         self.errorBanner = nil
                     case .blockedBySafetyGate(let report):
                         self.inspectedReportsByBSD[drive.id] = report
                         let summary = DriveDiagnosticsPresenter.summarize(report: report)
+                        self.needsFullDiskAccessPrompt = report.reasons.contains(where: { $0.code == .fullDiskAccessRequired })
                         self.log("mount-rw", "Safety gate blocked /dev/\(drive.id): \(report.reasons.map(\.code.rawValue))")
                         self.errorBanner = "Write mode blocked for \(drive.volumeName): \(summary.headline). \(summary.detail)"
                         self.statusBanner = nil

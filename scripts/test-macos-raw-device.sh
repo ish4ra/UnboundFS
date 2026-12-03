@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Live macOS raw character (/dev/rdisk*) & block (/dev/disk*) device test.
+# Uses `hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount` on
+# disposable NTFS images to prove:
+#   1. CRawDiskIO ioctl (DKIOCGETBLOCKCOUNT + DKIOCGETBLOCKSIZE) resolves true device size
+#      (not fstat st_size == 0) on both /dev/rdisk* and /dev/disk*.
+#   2. Sector-aligned pread handles unaligned 4-byte hiberfil.sys signature reads on /dev/rdisk*.
+#   3. OpenMacFUSE + ntfs-3g 2026.11.30 mounts a real macOS /dev/rdisk* Read/Write,
+#      writes and reads back a file, cleanly unmounts, and leaves the volume clean.
+
+set -euo pipefail
+
+if [[ "$(uname -s)" != "Darwin" ]]; then
+    echo "Error: test-macos-raw-device.sh targets macOS (Darwin) only." >&2
+    exit 1
+fi
+
+INSPECT_BIN="${1:?Usage: $0 <unboundfs-inspect> <ntfs-3g-bin> <images-dir>}"
+NTFS3G_BIN="${2:?}"
+IMAGES_DIR="${3:?}"
+
+WORK_DIR="$(mktemp -d /tmp/unboundfs-rawdev.XXXXXX)"
+MNT_DIR="$WORK_DIR/mnt"
+mkdir -p "$MNT_DIR"
+
+CLEAN_COPY="$WORK_DIR/clean-raw.img"
+HIBER_COPY="$WORK_DIR/hiber-raw.img"
+cp -f "$IMAGES_DIR/clean-4k.img" "$CLEAN_COPY"
+cp -f "$IMAGES_DIR/hiberfil.img" "$HIBER_COPY"
+
+CLEAN_DEV=""
+HIBER_DEV=""
+MOUNTED=0
+
+cleanup() {
+    if [[ "$MOUNTED" == "1" ]]; then
+        /bin/sync
+        sudo /sbin/umount "$MNT_DIR" 2>/dev/null || sudo /sbin/umount -f "$MNT_DIR" 2>/dev/null || true
+        sleep 1
+    fi
+    if [[ -n "$CLEAN_DEV" ]]; then
+        hdiutil detach "$CLEAN_DEV" -force >/dev/null 2>&1 || true
+    fi
+    if [[ -n "$HIBER_DEV" ]]; then
+        hdiutil detach "$HIBER_DEV" -force >/dev/null 2>&1 || true
+    fi
+    rm -rf "$WORK_DIR"
+}
+trap cleanup EXIT
+
+echo "==> [1/4] Attaching disposable clean-4k.img as a real macOS raw device via hdiutil..."
+CLEAN_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$CLEAN_COPY" | awk 'NR==1 {print $1}')"
+CLEAN_RDEV="${CLEAN_DEV/\/dev\/disk/\/dev\/rdisk}"
+echo "    Attached block=$CLEAN_DEV raw=$CLEAN_RDEV"
+
+echo "==> [2/4] Verifying unboundfs-inspect on real macOS $CLEAN_RDEV and $CLEAN_DEV..."
+for DEV_PATH in "$CLEAN_RDEV" "$CLEAN_DEV"; do
+    OUT="$(sudo "$INSPECT_BIN" "$DEV_PATH" --json)"
+    echo "    $DEV_PATH -> $OUT"
+    python3 - "$OUT" "$DEV_PATH" <<'PY'
+import json, sys
+report = json.loads(sys.argv[1])
+dev = sys.argv[2]
+assert report["imageSizeBytes"] == 16 * 1024 * 1024, f"{dev}: expected 16 MiB, got {report['imageSizeBytes']}"
+assert report["verdict"] == "eligibleForReadWrite", f"{dev}: expected eligibleForReadWrite, got {report}"
+assert report["reasons"] == [], f"{dev}: expected zero reasons, got {report['reasons']}"
+print(f"PASS: {dev} geometry ({report['imageSizeBytes']} B) + safety inspection succeeded!")
+PY
+done
+
+echo "==> [3/4] Verifying unaligned 4-byte hiberfil.sys read on real macOS /dev/rdisk*..."
+HIBER_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$HIBER_COPY" | awk 'NR==1 {print $1}')"
+HIBER_RDEV="${HIBER_DEV/\/dev\/disk/\/dev\/rdisk}"
+echo "    Attached hiberfil raw=$HIBER_RDEV"
+
+set +e
+HIBER_OUT="$(sudo "$INSPECT_BIN" "$HIBER_RDEV" --json)"
+HIBER_EXIT=$?
+set -e
+echo "    $HIBER_RDEV (exit $HIBER_EXIT) -> $HIBER_OUT"
+if [[ "$HIBER_EXIT" -ne 10 ]]; then
+    echo "FAIL: expected exit 10 for hiberfil on $HIBER_RDEV, got $HIBER_EXIT" >&2
+    exit 1
+fi
+python3 - "$HIBER_OUT" <<'PY'
+import json, sys
+report = json.loads(sys.argv[1])
+assert report["imageSizeBytes"] == 16 * 1024 * 1024, f"Expected 16 MiB, got {report['imageSizeBytes']}"
+assert report["verdict"] == "forcedReadOnly", f"Expected forcedReadOnly, got {report}"
+codes = [r["code"] for r in report["reasons"]]
+assert "windowsHibernated" in codes, f"Expected windowsHibernated in {codes}"
+print("PASS: Real /dev/rdisk* sector-aligned pread detected active hiberfil.sys!")
+PY
+
+hdiutil detach "$HIBER_DEV" >/dev/null
+HIBER_DEV=""
+
+echo "==> [4/4] Verifying live OpenMacFUSE + ntfs-3g Read/Write mount on real $CLEAN_RDEV..."
+export OPENMACFUSE_LOG="/tmp/unboundfs-openmacfuse-rawdev.log"
+rm -f "$OPENMACFUSE_LOG"
+
+MOUNT_UID="$(id -u)"
+MOUNT_GID="$(id -g)"
+MOUNT_OPTS="rw,windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=UBFS_RAWDEV"
+
+sudo "$NTFS3G_BIN" -o "$MOUNT_OPTS" "$CLEAN_RDEV" "$MNT_DIR"
+MOUNTED=1
+
+printf 'Verified on real macOS /dev/rdisk*!\n' > "$MNT_DIR/rawdev-check.txt"
+ACTUAL="$(cat "$MNT_DIR/rawdev-check.txt")"
+if [[ "$ACTUAL" != "Verified on real macOS /dev/rdisk*!" ]]; then
+    echo "FAIL: read-back mismatch on $CLEAN_RDEV: '$ACTUAL'" >&2
+    exit 1
+fi
+
+/bin/sync
+sudo /sbin/umount "$MNT_DIR"
+MOUNTED=0
+sleep 1
+
+POST_OUT="$(sudo "$INSPECT_BIN" "$CLEAN_RDEV" --json)"
+python3 - "$POST_OUT" <<'PY'
+import json, sys
+report = json.loads(sys.argv[1])
+assert report["verdict"] == "eligibleForReadWrite", f"Post-unmount volume not clean: {report}"
+assert report["reasons"] == [], f"Unexpected post-unmount reasons: {report['reasons']}"
+print("PASS: Real /dev/rdisk* R/W mount, write/read-back, clean unmount, and post-unmount inspection succeeded!")
+PY

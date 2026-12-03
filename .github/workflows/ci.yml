@@ -111,6 +111,14 @@ jobs:
             /tmp/unboundfs-rw-out
           tar -czf /tmp/macos-written-ntfs.tar.gz -C /tmp/unboundfs-rw-out .
 
+      - name: Run live macOS /dev/rdisk* raw-device geometry, aligned-pread & OpenMacFUSE R/W test (hdiutil)
+        run: |
+          chmod +x scripts/test-macos-raw-device.sh
+          ./scripts/test-macos-raw-device.sh \
+            .build/debug/unboundfs-inspect \
+            .build/openmacfuse-ntfs3g/bin/ntfs-3g \
+            /tmp/unboundfs-ci-images
+
       - name: Upload macOS-written disposable NTFS image for Windows chkdsk & Linux ntfs3 verification
         uses: actions/upload-artifact@v4
         with:

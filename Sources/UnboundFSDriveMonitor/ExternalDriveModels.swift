@@ -124,10 +124,26 @@ public enum DriveDiagnosticsPresenter {
                 badge: .readyReadOnly,
                 badgeTitle: "Safe · Read-Only Default",
                 headline: "Passed all NTFS safety checks",
-                detail: "No dirty flag, active Fast Startup, or unclean journal found. Volumes still default to read-only until Phase 3 opt-in write support."
+                detail: "No dirty flag, active Fast Startup, or unclean journal found. Volumes stay read-only until you explicitly click Enable R/W."
             )
 
         case .refused:
+            if report.reasons.contains(where: { $0.code == .fullDiskAccessRequired }) {
+                return DriveDiagnosticsSummary(
+                    badge: .needsElevationToInspect,
+                    badgeTitle: "Full Disk Access Needed",
+                    headline: "macOS Full Disk Access is required",
+                    detail: "Enable UnboundFS in System Settings → Privacy & Security → Full Disk Access, quit and reopen UnboundFS, then try again."
+                )
+            }
+            if report.reasons.contains(where: { $0.code == .deviceBusy }) {
+                return DriveDiagnosticsSummary(
+                    badge: .protectedReadOnly,
+                    badgeTitle: "Drive Busy",
+                    headline: "Drive is currently in use",
+                    detail: "Close any open Finder windows or apps using this drive and try again."
+                )
+            }
             if report.reasons.contains(where: { $0.code == .bitLockerEncrypted }) {
                 return DriveDiagnosticsSummary(
                     badge: .refusedEncrypted,

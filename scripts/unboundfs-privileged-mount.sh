@@ -72,9 +72,26 @@ case "$ACTION" in
             exit 65
         fi
         set +e
-        "$INSPECT_BIN" "/dev/r${BSD_NAME}" --json
+        REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
         INSPECT_EXIT=$?
         set -e
+
+        # On macOS, /dev/rdiskNsM can return EBUSY (16) while Apple's built-in NTFS driver
+        # holds the partition mounted. Safely unmount (never force!), inspect strictly
+        # O_RDONLY, and immediately restore Apple's Read-Only mount.
+        if [[ "$INSPECT_EXIT" -eq 20 ]] && printf '%s' "$REPORT_JSON" | grep -q '"deviceBusy"'; then
+            if /sbin/mount | grep -q "^/dev/${BSD_NAME} "; then
+                if /usr/sbin/diskutil unmount "/dev/${BSD_NAME}" >/dev/null 2>&1; then
+                    set +e
+                    REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
+                    INSPECT_EXIT=$?
+                    set -e
+                    /usr/sbin/diskutil mount readOnly "/dev/${BSD_NAME}" >/dev/null 2>&1 || true
+                fi
+            fi
+        fi
+
+        printf '%s\n' "$REPORT_JSON"
         # Exit codes 0 (eligible), 10 (forcedReadOnly), 20 (refused) all return valid JSON
         if [[ "$INSPECT_EXIT" -ne 0 && "$INSPECT_EXIT" -ne 10 && "$INSPECT_EXIT" -ne 20 ]]; then
             exit "$INSPECT_EXIT"
@@ -99,13 +116,32 @@ case "$ACTION" in
             exit 65
         fi
 
-        # 1. Mandatory strictly read-only safety inspection BEFORE unmounting or mounting
+        # 1. Mandatory strictly read-only safety inspection BEFORE mounting Read/Write
+        UNMOUNTED_FOR_INSPECT=0
         set +e
         REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
         INSPECT_EXIT=$?
         set -e
 
+        # If /dev/rdiskNsM is EBUSY while Apple's built-in NTFS driver holds the partition
+        # mounted, safely unmount (never force!) to run the strictly O_RDONLY safety check.
+        # If the safety gate blocks writes, restore macOS Read-Only immediately.
+        if [[ "$INSPECT_EXIT" -eq 20 ]] && printf '%s' "$REPORT_JSON" | grep -q '"deviceBusy"'; then
+            if /sbin/mount | grep -q "^/dev/${BSD_NAME} "; then
+                if /usr/sbin/diskutil unmount "/dev/${BSD_NAME}" >/dev/null 2>&1; then
+                    UNMOUNTED_FOR_INSPECT=1
+                    set +e
+                    REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
+                    INSPECT_EXIT=$?
+                    set -e
+                fi
+            fi
+        fi
+
         if [[ "$INSPECT_EXIT" -eq 10 || "$INSPECT_EXIT" -eq 20 ]]; then
+            if [[ "$UNMOUNTED_FOR_INSPECT" -eq 1 ]]; then
+                /usr/sbin/diskutil mount readOnly "/dev/${BSD_NAME}" >/dev/null 2>&1 || true
+            fi
             echo "UNBOUNDFS_RESULT=BLOCKED"
             echo "UNBOUNDFS_REPORT_JSON_BEGIN"
             printf '%s\n' "$REPORT_JSON"
@@ -113,11 +149,14 @@ case "$ACTION" in
             exit 0
         fi
         if [[ "$INSPECT_EXIT" -ne 0 ]]; then
+            if [[ "$UNMOUNTED_FOR_INSPECT" -eq 1 ]]; then
+                /usr/sbin/diskutil mount readOnly "/dev/${BSD_NAME}" >/dev/null 2>&1 || true
+            fi
             echo "Pre-mount safety inspector failed unexpectedly (exit $INSPECT_EXIT)" >&2
             exit "$INSPECT_EXIT"
         fi
 
-        # 2. Safely unmount Apple's built-in read-only NTFS mount (never force!)
+        # 2. Safely unmount Apple's built-in read-only NTFS mount if still mounted (never force!)
         if /sbin/mount | grep -q "^/dev/${BSD_NAME} "; then
             /usr/sbin/diskutil unmount "/dev/${BSD_NAME}" >/dev/null
         fi

@@ -56,10 +56,13 @@ UnboundFS ${VERSION} — Storage without boundaries.
 
 1. Drag UnboundFS.app into the Applications folder.
 
-2. First Launch on macOS 15 Sequoia (No Paid Apple Developer Certificate):
+2. First Launch & One-Time Permissions on macOS 15 Sequoia:
    - Open UnboundFS from Applications.
-   - If macOS Gatekeeper blocks the unsigned/ad-hoc build, open:
+   - If macOS Gatekeeper blocks the free ad-hoc build, open:
      System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
+   - Grant Full Disk Access so UnboundFS can safely inspect raw NTFS partitions:
+     System Settings -> Privacy & Security -> Full Disk Access -> toggle UnboundFS ON
+     (then Quit & Reopen UnboundFS; after an in-app update, toggle it OFF and back ON).
    - UnboundFS appears as a monochrome Shear icon in your macOS menu bar.
 
 3. Using an External Windows NTFS Drive:
