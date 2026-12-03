@@ -100,6 +100,7 @@ struct SyntheticNTFSImageBuilder {
         case uninitializedFF
         case cleanRSTR
         case uncleanRSTR
+        case dualRSTR(page0Clean: Bool, page0LSN: UInt64, page1Clean: Bool, page1LSN: UInt64)
         case corruptMagic
     }
 
@@ -169,11 +170,12 @@ struct SyntheticNTFSImageBuilder {
 
         // 3. MFT Record 2 ($LogFile)
         let logPageOffset = Int(logFileLCN) * clusterSize
-        let logPage = buildLogFilePage(fixture: logFile)
-        if logPageOffset + logPage.count <= totalBytes {
-            copy(logPage, into: &image, at: logPageOffset)
+        let logBytes = buildLogFileBytes(fixture: logFile)
+        if logPageOffset + logBytes.count <= totalBytes {
+            copy(logBytes, into: &image, at: logPageOffset)
         }
-        let logDataAttr = buildNonResidentDataAttribute(lcn: logFileLCN, clusterCount: 1, realSize: 4096)
+        let logClusters = UInt64(max(1, (logBytes.count + clusterSize - 1) / clusterSize))
+        let logDataAttr = buildNonResidentDataAttribute(lcn: logFileLCN, clusterCount: logClusters, realSize: UInt64(logBytes.count))
         let record2 = buildMFTRecord(attributes: [logDataAttr], usn: 0x0002)
         copy(record2, into: &image, at: mftOffset + 2 * mftRecordSize)
 
@@ -227,7 +229,7 @@ struct SyntheticNTFSImageBuilder {
 
     // MARK: - Helpers
 
-    private func buildLogFilePage(fixture: LogFileFixture) -> [UInt8] {
+    private func buildLogFileBytes(fixture: LogFileFixture) -> [UInt8] {
         switch fixture {
         case .uninitializedFF:
             return [UInt8](repeating: 0xFF, count: 4096)
@@ -235,30 +237,40 @@ struct SyntheticNTFSImageBuilder {
             var page = [UInt8](repeating: 0xAA, count: 4096)
             copy(Array("BAD!".utf8), into: &page, at: 0)
             return page
-        case .cleanRSTR, .uncleanRSTR:
-            var page = [UInt8](repeating: 0, count: 4096)
-            copy(Array("RSTR".utf8), into: &page, at: 0)
-            let usaOffset: UInt16 = 0x1E
-            let usaCount: UInt16 = 9 // 1 USN + 8 sectors (4096 / 512)
-            writeUInt16LE(&page, at: 0x04, value: usaOffset)
-            writeUInt16LE(&page, at: 0x06, value: usaCount)
-            writeUInt32LE(&page, at: 0x10, value: 4096)
-            writeUInt32LE(&page, at: 0x14, value: 4096)
-            let restartAreaOffset: UInt16 = 0x30
-            writeUInt16LE(&page, at: 0x18, value: restartAreaOffset)
-
-            let ra = Int(restartAreaOffset)
-            if case .cleanRSTR = fixture {
-                writeUInt16LE(&page, at: ra + 0x0C, value: 0xFFFF) // LOGFILE_NO_CLIENT
-                writeUInt16LE(&page, at: ra + 0x0E, value: 0x0002) // RESTART_VOLUME_IS_CLEAN
-            } else {
-                writeUInt16LE(&page, at: ra + 0x0C, value: 0x0000) // Active client 0
-                writeUInt16LE(&page, at: ra + 0x0E, value: 0x0000) // Clean flag unset
-            }
-
-            encodeUSAFixups(&page, usaOffset: Int(usaOffset), usn: 0x0042)
-            return page
+        case .cleanRSTR:
+            return buildRSTRPage(isClean: true, currentLSN: 100, usn: 0x0042)
+        case .uncleanRSTR:
+            return buildRSTRPage(isClean: false, currentLSN: 100, usn: 0x0042)
+        case .dualRSTR(let page0Clean, let page0LSN, let page1Clean, let page1LSN):
+            return buildRSTRPage(isClean: page0Clean, currentLSN: page0LSN, usn: 0x0041)
+                + buildRSTRPage(isClean: page1Clean, currentLSN: page1LSN, usn: 0x0042)
         }
+    }
+
+    private func buildRSTRPage(isClean: Bool, currentLSN: UInt64, usn: UInt16) -> [UInt8] {
+        var page = [UInt8](repeating: 0, count: 4096)
+        copy(Array("RSTR".utf8), into: &page, at: 0)
+        let usaOffset: UInt16 = 0x1E
+        let usaCount: UInt16 = 9 // 1 USN + 8 sectors (4096 / 512)
+        writeUInt16LE(&page, at: 0x04, value: usaOffset)
+        writeUInt16LE(&page, at: 0x06, value: usaCount)
+        writeUInt32LE(&page, at: 0x10, value: 4096)
+        writeUInt32LE(&page, at: 0x14, value: 4096)
+        let restartAreaOffset: UInt16 = 0x30
+        writeUInt16LE(&page, at: 0x18, value: restartAreaOffset)
+
+        let ra = Int(restartAreaOffset)
+        writeUInt64LE(&page, at: ra + 0x00, value: currentLSN)
+        if isClean {
+            writeUInt16LE(&page, at: ra + 0x0C, value: 0xFFFF) // LOGFILE_NO_CLIENT
+            writeUInt16LE(&page, at: ra + 0x0E, value: 0x0002) // RESTART_VOLUME_IS_CLEAN
+        } else {
+            writeUInt16LE(&page, at: ra + 0x0C, value: 0x0000) // Active client 0
+            writeUInt16LE(&page, at: ra + 0x0E, value: 0x0000) // Clean flag unset
+        }
+
+        encodeUSAFixups(&page, usaOffset: Int(usaOffset), usn: usn)
+        return page
     }
 
     private func buildMFTRecord(attributes: [[UInt8]], usn: UInt16) -> [UInt8] {
