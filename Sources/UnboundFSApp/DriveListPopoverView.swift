@@ -637,7 +637,7 @@ struct DriveListPopoverView: View {
         let tint: Color = {
             switch summary.badge {
             case .readyReadOnly:
-                return Color.green
+                return ShearTheme.statusGreen
             case .protectedReadOnly:
                 return ShearTheme.reversedEmber
             case .refusedEncrypted:

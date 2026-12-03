@@ -178,30 +178,45 @@ internal struct NTFSMFTParser {
     // MARK: - $LogFile (Record 2)
 
     private struct ParsedRestartPage {
+        let magic: String
+        let majorVersion: UInt16
+        let minorVersion: UInt16
         let lsn: Int64
+        let clientInUseList: UInt16
+        let restartFlags: UInt16
         let isClean: Bool
         let systemPageSize: Int
+
+        var summaryTag: String {
+            let flagsHex = String(format: "0x%04X", restartFlags)
+            let clientsHex = String(format: "0x%04X", clientInUseList)
+            return "\(magic) v\(majorVersion).\(minorVersion) LSN=\(lsn) clients=\(clientsHex) flags=\(flagsHex)"
+        }
     }
 
     internal func inspectLogFile() -> JournalState {
+        inspectLogFileDetailed().state
+    }
+
+    internal func inspectLogFileDetailed() -> (state: JournalState, detail: String?) {
         guard let record = readMFTRecord(number: Self.logFileRecordNumber) else {
-            return .unreadable
+            return (.unreadable, "MFT record 2 unreadable")
         }
 
         let attributes = parseAttributes(in: record)
         guard let dataAttr = attributes.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
-            return .unreadable
+            return (.unreadable, "$LogFile $DATA missing")
         }
 
         guard let headerProbe = readAttributeBytes(from: dataAttr, logicalOffset: 0, length: 512),
               headerProbe.count >= 4 else {
-            return .unreadable
+            return (.unreadable, "$LogFile offset 0 unreadable")
         }
 
         // Freshly formatted volumes (e.g., mkntfs) initialize $LogFile to all 0xFF (or 0x00).
         let sampleLen = min(headerProbe.count, 512)
         if headerProbe[0..<sampleLen].allSatisfy({ $0 == 0xFF }) || headerProbe[0..<sampleLen].allSatisfy({ $0 == 0x00 }) {
-            return .uninitialized
+            return (.uninitialized, nil)
         }
 
         // NTFS $LogFile maintains two alternating restart pages: Page 0 at offset 0 and
@@ -227,13 +242,15 @@ internal struct NTFSMFTParser {
         switch (page0, page1) {
         case (.some(let p0), .some(let p1)):
             let latest = (p1.lsn > p0.lsn) ? p1 : p0
-            return latest.isClean ? .clean : .unclean
+            let detail = "p0=[\(p0.summaryTag)], p1=[\(p1.summaryTag)]"
+            return (latest.isClean ? .clean : .unclean, detail)
         case (.some(let p0), .none):
-            return p0.isClean ? .clean : .unclean
+            return (p0.isClean ? .clean : .unclean, "p0=[\(p0.summaryTag)], p1=none")
         case (.none, .some(let p1)):
-            return p1.isClean ? .clean : .unclean
+            return (p1.isClean ? .clean : .unclean, "p0=none, p1=[\(p1.summaryTag)]")
         case (.none, .none):
-            return .unclean
+            let magicHex = headerProbe.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ")
+            return (.unclean, "no valid RSTR/CHKD page (head=\(magicHex))")
         }
     }
 
@@ -288,6 +305,8 @@ internal struct NTFSMFTParser {
             return nil
         }
         let restartAreaOffset = Int(restartAreaOffsetRaw)
+        let minorVer = BinaryReader.uint16LE(rawPage, at: 0x1A) ?? 0
+        let majorVer = BinaryReader.uint16LE(rawPage, at: 0x1C) ?? 0
 
         let page: [UInt8]
         if let fixed = BinaryReader.applyUSAFixups(to: rawPage, stride: 512) {
@@ -303,7 +322,16 @@ internal struct NTFSMFTParser {
 
         if isCHKD {
             let chkdskLSN = Int64(bitPattern: BinaryReader.uint64LE(page, at: 0x08) ?? 0)
-            return ParsedRestartPage(lsn: chkdskLSN, isClean: true, systemPageSize: sysPageSize)
+            return ParsedRestartPage(
+                magic: "CHKD",
+                majorVersion: majorVer,
+                minorVersion: minorVer,
+                lsn: chkdskLSN,
+                clientInUseList: 0xFFFF,
+                restartFlags: 0x0002,
+                isClean: true,
+                systemPageSize: sysPageSize
+            )
         }
 
         // Restart area needs at least 16 bytes through flags (offset +0x0E..+0x0F).
@@ -321,7 +349,12 @@ internal struct NTFSMFTParser {
         let noActiveClients = (clientInUseList == 0xFFFF)
         let restartCleanFlag = (restartFlags & 0x0002) != 0
         return ParsedRestartPage(
+            magic: "RSTR",
+            majorVersion: majorVer,
+            minorVersion: minorVer,
             lsn: Int64(bitPattern: currentLSNRaw),
+            clientInUseList: clientInUseList,
+            restartFlags: restartFlags,
             isClean: (noActiveClients || restartCleanFlag),
             systemPageSize: sysPageSize
         )

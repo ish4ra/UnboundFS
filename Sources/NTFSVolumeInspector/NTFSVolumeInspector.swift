@@ -186,20 +186,22 @@ public struct NTFSVolumeInspector: VolumeInspecting {
         }
 
         // 3. Inspect $LogFile (record 2) for unclean journal state.
-        let journalState = parser.inspectLogFile()
+        let (journalState, journalDetail) = parser.inspectLogFileDetailed()
         switch journalState {
         case .clean, .uninitialized:
             break
         case .unclean:
+            let detailSuffix = journalDetail.map { " (\($0))" } ?? ""
             reasons.append(SafetyReason(
                 code: .uncleanJournal,
-                summary: "NTFS $LogFile journal contains active or unclean restart state.",
+                summary: "NTFS $LogFile journal contains active or unclean restart state\(detailSuffix).",
                 remediation: "UnboundFS never auto-resets $LogFile. Safely eject or run chkdsk on Windows first."
             ))
         case .unreadable:
+            let detailSuffix = journalDetail.map { " (\($0))" } ?? ""
             reasons.append(SafetyReason(
                 code: .corruptedMetadata,
-                summary: "NTFS $LogFile (MFT record 2) could not be read or validated.",
+                summary: "NTFS $LogFile (MFT record 2) could not be read or validated\(detailSuffix).",
                 remediation: "Mount read-only and run chkdsk on Windows before enabling write access."
             ))
         }
