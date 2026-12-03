@@ -182,6 +182,32 @@ final class NTFSVolumeInspectorTests: XCTestCase {
         XCTAssertTrue(report.reasons.contains { $0.code == .uncleanJournal })
     }
 
+    func testCleanSecondRestartPageWithHigherLSNIsEligible() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        // Page 0 holds older mounted LSN (unclean); Page 1 holds newer cleanly unmounted LSN.
+        builder.logFile = .dualRSTR(page0Clean: false, page0LSN: 500, page1Clean: true, page1LSN: 900)
+        let url = try writeTempImage(builder.build(), name: "dual-log-clean-p1.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .eligibleForReadWrite)
+        XCTAssertEqual(report.metadata?.journalState, .clean)
+        XCTAssertTrue(report.reasons.isEmpty)
+    }
+
+    func testUncleanSecondRestartPageWithHigherLSNForcesReadOnly() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        // Page 0 was clean earlier; Page 1 holds a newer unclean LSN.
+        builder.logFile = .dualRSTR(page0Clean: true, page0LSN: 500, page1Clean: false, page1LSN: 900)
+        let url = try writeTempImage(builder.build(), name: "dual-log-unclean-p1.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .forcedReadOnly)
+        XCTAssertEqual(report.metadata?.journalState, .unclean)
+        XCTAssertTrue(report.reasons.contains { $0.code == .uncleanJournal })
+    }
+
     // MARK: - Truncated, Corrupt, and Out-of-Bounds Robustness
 
     func testTruncatedBootSectorRefusesSafely() throws {

@@ -5,13 +5,25 @@ import AppKit
 import Foundation
 import UnboundFSCore
 
+/// Normalized progress snapshot for the in-app update download, verification, and install flow.
+struct UpdateProgress: Equatable, Sendable {
+    /// Overall progress in `0.0...1.0`.
+    let fraction: Double
+    /// Concise user-facing status label.
+    let message: String
+
+    var percentInt: Int {
+        Int((min(1.0, max(0.0, fraction)) * 100.0).rounded())
+    }
+}
+
 /// Status of the native GitHub Releases in-app updater.
 enum UpdateState: Equatable {
     case idle
     case checking
     case upToDate(checkedAt: Date)
     case updateAvailable(AvailableUpdate)
-    case downloading(version: String, progressMessage: String)
+    case downloading(version: String, progress: UpdateProgress)
     case installing(version: String)
     case readyInFinder(dmgPath: String, message: String)
     case failed(String)
@@ -49,10 +61,97 @@ enum InAppUpdaterError: Error, CustomStringConvertible {
     }
 }
 
+/// Streams `URLSessionDownloadTask` byte progress and moves the downloaded file
+/// before Foundation removes its temporary location.
+private final class ProgressDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let destinationURL: URL
+    private let expectedSizeFallback: Int64
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<URLResponse, Error>?
+    private var capturedResponse: URLResponse?
+    private var moveError: Error?
+
+    init(
+        destinationURL: URL,
+        expectedSizeFallback: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) {
+        self.destinationURL = destinationURL
+        self.expectedSizeFallback = expectedSizeFallback
+        self.onProgress = onProgress
+    }
+
+    func setContinuation(_ continuation: CheckedContinuation<URLResponse, Error>) {
+        lock.lock()
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    private func finish(with result: Result<URLResponse, Error>) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedSizeFallback
+        onProgress(totalBytesWritten, total)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        do {
+            let fm = FileManager.default
+            if fm.fileExists(atPath: destinationURL.path) {
+                try fm.removeItem(at: destinationURL)
+            }
+            try fm.moveItem(at: location, to: destinationURL)
+            lock.lock()
+            capturedResponse = downloadTask.response
+            lock.unlock()
+        } catch {
+            lock.lock()
+            moveError = error
+            lock.unlock()
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer { session.finishTasksAndInvalidate() }
+        if let error {
+            finish(with: .failure(error))
+            return
+        }
+        lock.lock()
+        let err = moveError
+        let resp = capturedResponse ?? task.response
+        lock.unlock()
+        if let err {
+            finish(with: .failure(err))
+        } else if let resp {
+            finish(with: .success(resp))
+        } else {
+            finish(with: .failure(URLError(.badServerResponse)))
+        }
+    }
+}
+
 /// Native, zero-dependency, SHA-256-verified GitHub Releases self-updater for UnboundFS.
 ///
-/// Works seamlessly on ad-hoc signed macOS Apple Silicon builds without requiring
-/// a paid Apple Developer Program certificate, while keeping Stable and Beta channels distinct.
+/// Works seamlessly on ad-hoc signed macOS builds without requiring a paid Apple
+/// Developer Program certificate, while keeping Stable and Beta channels distinct.
 struct InAppUpdater: Sendable {
     static let releasesAPIURL = URL(string: "https://api.github.com/repos/ish4ra/UnboundFS/releases?per_page=20")!
 
@@ -99,11 +198,12 @@ struct InAppUpdater: Sendable {
         case openedVerifiedDMG(path: String)
     }
 
-    /// Downloads the update DMG + `.sha256`, verifies exact SHA-256, checks `codesign`,
-    /// and either performs an atomic in-place bundle swap + relaunch or opens the verified DMG in Finder.
+    /// Downloads the update DMG + `.sha256` with live percentage progress, verifies exact SHA-256,
+    /// checks `codesign`, and either performs an atomic in-place bundle swap + relaunch or opens
+    /// the verified DMG in Finder.
     func downloadVerifyAndInstall(
         update: AvailableUpdate,
-        onStatus: @escaping @Sendable (String) -> Void
+        onProgress: @escaping @Sendable (UpdateProgress) -> Void
     ) async throws -> InstallOutcome {
         guard UpdateFeedSelector.isTrustedDownloadURL(update.dmgDownloadURL),
               let dmgURL = URL(string: update.dmgDownloadURL) else {
@@ -118,7 +218,7 @@ struct InAppUpdater: Sendable {
             .appendingPathComponent("unboundfs-update-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
 
-        onStatus("Downloading SHA-256 checksum…")
+        onProgress(UpdateProgress(fraction: 0.02, message: "Downloading SHA-256 checksum…"))
         let (shaData, shaResp) = try await downloadBytes(from: shaURL)
         if let http = shaResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw InAppUpdaterError.httpFailure(statusCode: http.statusCode)
@@ -128,19 +228,28 @@ struct InAppUpdater: Sendable {
             throw InAppUpdaterError.invalidChecksumFile
         }
 
-        onStatus("Downloading \(update.dmgFileName)…")
-        let (tempFileURL, dmgResp) = try await downloadFile(from: dmgURL)
+        let localDMG = workDir.appendingPathComponent(update.dmgFileName)
+        onProgress(UpdateProgress(fraction: 0.05, message: "Downloading \(update.dmgFileName)…"))
+        let dmgResp = try await downloadFileWithProgress(
+            from: dmgURL,
+            to: localDMG,
+            expectedSizeFallback: Int64(update.dmgSizeBytes)
+        ) { written, total in
+            let ratio: Double = total > 0 ? min(1.0, max(0.0, Double(written) / Double(total))) : 0.0
+            let overall = 0.05 + (0.73 * ratio)
+            let label: String
+            if total > 0 {
+                label = "Downloading \(Self.formatMB(written)) / \(Self.formatMB(total))…"
+            } else {
+                label = "Downloading \(Self.formatMB(written))…"
+            }
+            onProgress(UpdateProgress(fraction: overall, message: label))
+        }
         if let http = dmgResp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw InAppUpdaterError.httpFailure(statusCode: http.statusCode)
         }
 
-        let localDMG = workDir.appendingPathComponent(update.dmgFileName)
-        if FileManager.default.fileExists(atPath: localDMG.path) {
-            try FileManager.default.removeItem(at: localDMG)
-        }
-        try FileManager.default.moveItem(at: tempFileURL, to: localDMG)
-
-        onStatus("Verifying SHA-256 checksum…")
+        onProgress(UpdateProgress(fraction: 0.82, message: "Verifying SHA-256 checksum…"))
         let actualSHA = try PureSHA256.hexDigest(ofFileAt: localDMG.path)
         guard actualSHA == expectedSHA else {
             try? FileManager.default.removeItem(at: workDir)
@@ -154,11 +263,12 @@ struct InAppUpdater: Sendable {
             && FileManager.default.isWritableFile(atPath: parentDir.path)
 
         guard isWritableAppBundle else {
+            onProgress(UpdateProgress(fraction: 1.0, message: "Verified! Opening DMG in Finder…"))
             NSWorkspace.shared.open(localDMG)
             return .openedVerifiedDMG(path: localDMG.path)
         }
 
-        onStatus("Mounting and verifying UnboundFS.app…")
+        onProgress(UpdateProgress(fraction: 0.88, message: "Mounting & verifying signature…"))
         let mountDir = workDir.appendingPathComponent("mnt", isDirectory: true)
         try FileManager.default.createDirectory(at: mountDir, withIntermediateDirectories: true)
 
@@ -185,7 +295,7 @@ struct InAppUpdater: Sendable {
             throw InAppUpdaterError.signatureCheckFailed(verifySign.stderr)
         }
 
-        onStatus("Staging updated app bundle…")
+        onProgress(UpdateProgress(fraction: 0.94, message: "Staging updated UnboundFS.app…"))
         let stagedNewApp = parentDir.appendingPathComponent(".UnboundFS-update-\(UUID().uuidString).app")
         let copyResult = try runTool("/usr/bin/ditto", args: [sourceApp.path, stagedNewApp.path])
         guard copyResult.exitCode == 0 else {
@@ -196,7 +306,7 @@ struct InAppUpdater: Sendable {
         // Detach DMG explicitly before launching the swap helper.
         _ = try? runTool("/usr/bin/hdiutil", args: ["detach", "-quiet", mountDir.path])
 
-        onStatus("Installing update and relaunching…")
+        onProgress(UpdateProgress(fraction: 0.99, message: "Installing update & relaunching…"))
         try launchDetachedSwapAndRelaunch(
             currentAppPath: currentAppURL.path,
             stagedNewAppPath: stagedNewApp.path,
@@ -209,6 +319,11 @@ struct InAppUpdater: Sendable {
 
     // MARK: - Helpers
 
+    private static func formatMB(_ bytes: Int64) -> String {
+        let mb = Double(max(0, bytes)) / 1_000_000.0
+        return String(format: "%.1f MB", mb)
+    }
+
     private func downloadBytes(from url: URL) async throws -> (Data, URLResponse) {
         var req = URLRequest(url: url)
         req.setValue("UnboundFS/\(Self.currentAppVersionString)", forHTTPHeaderField: "User-Agent")
@@ -216,11 +331,27 @@ struct InAppUpdater: Sendable {
         return try await URLSession.shared.data(for: req)
     }
 
-    private func downloadFile(from url: URL) async throws -> (URL, URLResponse) {
+    private func downloadFileWithProgress(
+        from url: URL,
+        to destinationURL: URL,
+        expectedSizeFallback: Int64,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> URLResponse {
         var req = URLRequest(url: url)
         req.setValue("UnboundFS/\(Self.currentAppVersionString)", forHTTPHeaderField: "User-Agent")
         req.timeoutInterval = 180
-        return try await URLSession.shared.download(for: req)
+
+        let delegate = ProgressDownloadDelegate(
+            destinationURL: destinationURL,
+            expectedSizeFallback: expectedSizeFallback,
+            onProgress: onProgress
+        )
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        return try await withCheckedThrowingContinuation { continuation in
+            delegate.setContinuation(continuation)
+            let task = session.downloadTask(with: req)
+            task.resume()
+        }
     }
 
     private func runTool(_ executable: String, args: [String]) throws -> (exitCode: Int32, stdout: String, stderr: String) {

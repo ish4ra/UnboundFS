@@ -169,25 +169,21 @@ struct SettingsAndDiagnosticsView: View {
             .background(ShearTheme.ember.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
-        case .downloading(let version, let message):
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.7)
-                Text("Updating to \(version): \(message)")
-                    .font(.system(size: 10.8))
-                    .foregroundStyle(ShearTheme.silver)
-            }
+        case .downloading(let version, let progress):
+            updateProgressCard(
+                title: "Updating to \(version)",
+                fraction: progress.fraction,
+                percentInt: progress.percentInt,
+                detail: progress.message
+            )
 
         case .installing(let version):
-            HStack(spacing: 6) {
-                ProgressView()
-                    .controlSize(.small)
-                    .scaleEffect(0.7)
-                Text("Installing \(version) and relaunching…")
-                    .font(.system(size: 10.8))
-                    .foregroundStyle(ShearTheme.reversedEmber)
-            }
+            updateProgressCard(
+                title: "Installing \(version)",
+                fraction: 1.0,
+                percentInt: 100,
+                detail: "Swapping app bundle and relaunching…"
+            )
 
         case .readyInFinder(_, let message):
             Text(message)
@@ -288,6 +284,50 @@ struct SettingsAndDiagnosticsView: View {
                 .stroke(ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private func updateProgressCard(
+        title: String,
+        fraction: Double,
+        percentInt: Int,
+        detail: String
+    ) -> some View {
+        let clamped = min(1.0, max(0.0, fraction))
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 11.2, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Text("\(percentInt)%")
+                    .font(.system(size: 11.2, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ShearTheme.reversedEmber)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(ShearTheme.graphite)
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(ShearTheme.ember)
+                        .frame(width: max(6, geo.size.width * clamped))
+                        .animation(.easeOut(duration: 0.15), value: clamped)
+                }
+            }
+            .frame(height: 7)
+
+            Text(detail)
+                .font(.system(size: 10.3))
+                .foregroundStyle(ShearTheme.silver)
+                .lineLimit(2)
+        }
+        .padding(8)
+        .background(ShearTheme.ember.opacity(0.10))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.35), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 }
 #endif

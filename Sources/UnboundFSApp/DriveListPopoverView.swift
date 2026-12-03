@@ -20,6 +20,10 @@ struct DriveListPopoverView: View {
             headerView
 
             if activeTab == .drives {
+                if !viewModel.hasFullDiskAccess && !viewModel.dismissedSetupBanner && !viewModel.needsFullDiskAccessPrompt {
+                    firstRunFullDiskAccessCard
+                }
+
                 if let error = viewModel.errorBanner {
                     bannerView(
                         text: error,
@@ -37,6 +41,10 @@ struct DriveListPopoverView: View {
 
                 if case .updateAvailable(let update) = viewModel.updateState {
                     updateAvailableInlineBanner(update)
+                } else if case .downloading(let version, let progress) = viewModel.updateState {
+                    inlineUpdateProgressBanner(version: version, fraction: progress.fraction, percentInt: progress.percentInt, detail: progress.message)
+                } else if case .installing(let version) = viewModel.updateState {
+                    inlineUpdateProgressBanner(version: version, fraction: 1.0, percentInt: 100, detail: "Installing and relaunching…")
                 }
 
                 if viewModel.pendingQuitConfirmation {
@@ -87,6 +95,9 @@ struct DriveListPopoverView: View {
         .background(ShearTheme.ink)
         .foregroundStyle(ShearTheme.paper)
         .preferredColorScheme(.dark)
+        .onAppear {
+            viewModel.refreshFullDiskAccessStatus()
+        }
     }
 
     // MARK: - Header
@@ -161,7 +172,70 @@ struct DriveListPopoverView: View {
         }
     }
 
-    // MARK: - Inline Update Banner & Safe Quit Card
+    // MARK: - First-Run Setup & Inline Update Banners
+
+    private var firstRunFullDiskAccessCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "checkmark.shield.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Finish One-Time macOS Setup")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Button {
+                    viewModel.dismissedSetupBanner = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text("macOS requires one-time Full Disk Access so UnboundFS can inspect external NTFS drives safely. Open Settings, toggle UnboundFS ON (or click + to add it), then Quit & Reopen.")
+                .font(.system(size: 10.7))
+                .foregroundStyle(ShearTheme.silver)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.openFullDiskAccessSettings()
+                } label: {
+                    Label("Open Full Disk Access", systemImage: "lock.open.display")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.revealAppInFinder()
+                } label: {
+                    Text("Reveal App")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help("Show UnboundFS.app in Finder for easy drag-and-drop into Full Disk Access")
+            }
+        }
+        .padding(10)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
 
     private func updateAvailableInlineBanner(_ update: AvailableUpdate) -> some View {
         HStack(spacing: 8) {
@@ -189,6 +263,48 @@ struct DriveListPopoverView: View {
         }
         .padding(8)
         .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func inlineUpdateProgressBanner(
+        version: String,
+        fraction: Double,
+        percentInt: Int,
+        detail: String
+    ) -> some View {
+        let clamped = min(1.0, max(0.0, fraction))
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack {
+                Text("Updating to \(version)")
+                    .font(.system(size: 11.2, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Text("\(percentInt)%")
+                    .font(.system(size: 11.2, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(ShearTheme.reversedEmber)
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(ShearTheme.graphite)
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(ShearTheme.ember)
+                        .frame(width: max(6, geo.size.width * clamped))
+                        .animation(.easeOut(duration: 0.15), value: clamped)
+                }
+            }
+            .frame(height: 6)
+            Text(detail)
+                .font(.system(size: 10.2))
+                .foregroundStyle(ShearTheme.silver)
+                .lineLimit(1)
+        }
+        .padding(8)
+        .background(ShearTheme.ember.opacity(0.12))
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)

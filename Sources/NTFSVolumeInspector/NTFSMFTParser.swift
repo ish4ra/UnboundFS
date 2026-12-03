@@ -177,6 +177,12 @@ internal struct NTFSMFTParser {
 
     // MARK: - $LogFile (Record 2)
 
+    private struct ParsedRestartPage {
+        let lsn: Int64
+        let isClean: Bool
+        let systemPageSize: Int
+    }
+
     internal func inspectLogFile() -> JournalState {
         guard let record = readMFTRecord(number: Self.logFileRecordNumber) else {
             return .unreadable
@@ -187,59 +193,138 @@ internal struct NTFSMFTParser {
             return .unreadable
         }
 
-        let pageLength = 4096
-        let pageBytes: [UInt8]?
-        if dataAttr.isNonResident {
-            pageBytes = readFromDataRuns(dataAttr.dataRuns, logicalOffset: 0, length: pageLength)
-        } else if let resident = dataAttr.residentData {
-            pageBytes = resident
-        } else {
-            pageBytes = nil
-        }
-
-        guard let rawPage = pageBytes, rawPage.count >= 4 else {
+        guard let headerProbe = readAttributeBytes(from: dataAttr, logicalOffset: 0, length: 512),
+              headerProbe.count >= 4 else {
             return .unreadable
         }
 
         // Freshly formatted volumes (e.g., mkntfs) initialize $LogFile to all 0xFF (or 0x00).
-        let sampleLen = min(rawPage.count, 512)
-        if rawPage[0..<sampleLen].allSatisfy({ $0 == 0xFF }) || rawPage[0..<sampleLen].allSatisfy({ $0 == 0x00 }) {
+        let sampleLen = min(headerProbe.count, 512)
+        if headerProbe[0..<sampleLen].allSatisfy({ $0 == 0xFF }) || headerProbe[0..<sampleLen].allSatisfy({ $0 == 0x00 }) {
             return .uninitialized
         }
 
-        let magic = Array(rawPage[0..<4])
-        if magic == Self.chkdMagic {
-            return .clean
+        // NTFS $LogFile maintains two alternating restart pages: Page 0 at offset 0 and
+        // Page 1 at offset `system_page_size` (typically 4096). Matching upstream ntfs-3g
+        // (libntfs-3g/logfile.c), inspect both and evaluate cleanliness on the higher-LSN page.
+        let page0 = parseRestartPage(from: dataAttr, at: 0)
+
+        var page1: ParsedRestartPage?
+        let candidateOffsets: [UInt64]
+        if let p0 = page0 {
+            candidateOffsets = [UInt64(p0.systemPageSize)]
+        } else {
+            candidateOffsets = [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536]
         }
 
-        guard magic == Self.rstrMagic, rawPage.count >= 512 else {
+        for offset in candidateOffsets {
+            if let parsed = parseRestartPage(from: dataAttr, at: offset) {
+                page1 = parsed
+                break
+            }
+        }
+
+        switch (page0, page1) {
+        case (.some(let p0), .some(let p1)):
+            let latest = (p1.lsn > p0.lsn) ? p1 : p0
+            return latest.isClean ? .clean : .unclean
+        case (.some(let p0), .none):
+            return p0.isClean ? .clean : .unclean
+        case (.none, .some(let p1)):
+            return p1.isClean ? .clean : .unclean
+        case (.none, .none):
             return .unclean
         }
+    }
 
-        // Apply USA fixups to the restart page.
-        guard let fixedPage = BinaryReader.applyUSAFixups(to: rawPage, stride: 512) else {
-            return .unclean
+    private func readAttributeBytes(from attr: NTFSAttribute, logicalOffset: UInt64, length: Int) -> [UInt8]? {
+        if attr.isNonResident {
+            return readFromDataRuns(attr.dataRuns, logicalOffset: logicalOffset, length: length)
+        }
+        guard let resident = attr.residentData else { return nil }
+        let start = Int(logicalOffset)
+        guard start >= 0, start < resident.count else { return nil }
+        let end = min(resident.count, start + length)
+        return Array(resident[start..<end])
+    }
+
+    private func parseRestartPage(from dataAttr: NTFSAttribute, at offset: UInt64) -> ParsedRestartPage? {
+        guard let header = readAttributeBytes(from: dataAttr, logicalOffset: offset, length: 512),
+              header.count >= 512 else {
+            return nil
         }
 
-        guard let restartAreaOffsetRaw = BinaryReader.uint16LE(fixedPage, at: 0x18) else {
-            return .unclean
+        let magic = Array(header[0..<4])
+        let isRSTR = (magic == Self.rstrMagic)
+        let isCHKD = (magic == Self.chkdMagic)
+        guard isRSTR || isCHKD else {
+            return nil
         }
 
+        guard let sysPageRaw = BinaryReader.uint32LE(header, at: 0x10) else {
+            return nil
+        }
+        let sysPageSize = Int(sysPageRaw)
+        guard sysPageSize >= 512,
+              sysPageSize <= 65536,
+              (sysPageSize & (sysPageSize - 1)) == 0 else {
+            return nil
+        }
+        if offset > 0 && offset != UInt64(sysPageSize) {
+            return nil
+        }
+
+        let rawPage: [UInt8]
+        if sysPageSize <= 512 {
+            rawPage = header
+        } else if let full = readAttributeBytes(from: dataAttr, logicalOffset: offset, length: sysPageSize),
+                  full.count == sysPageSize {
+            rawPage = full
+        } else {
+            return nil
+        }
+
+        guard let restartAreaOffsetRaw = BinaryReader.uint16LE(rawPage, at: 0x18) else {
+            return nil
+        }
         let restartAreaOffset = Int(restartAreaOffsetRaw)
-        // Restart area needs at least 16 bytes through flags (offset +0x0E..+0x0F).
-        guard restartAreaOffset >= 0x1E, restartAreaOffset + 16 <= fixedPage.count else {
-            return .unclean
+
+        let page: [UInt8]
+        if let fixed = BinaryReader.applyUSAFixups(to: rawPage, stride: 512) {
+            page = fixed
+        } else if isCHKD || (restartAreaOffset >= 0x1E && restartAreaOffset + 16 <= 510) {
+            // Matching ntfs-3g (libntfs-3g/logfile.c): if the restart area fits entirely before
+            // the first sector's 2-byte USA fixup word (offset 510), its fixed header fields are
+            // valid even if trailing sectors lack USN protection.
+            page = rawPage
+        } else {
+            return nil
         }
 
-        guard let clientInUseList = BinaryReader.uint16LE(fixedPage, at: restartAreaOffset + 0x0C),
-              let restartFlags = BinaryReader.uint16LE(fixedPage, at: restartAreaOffset + 0x0E) else {
-            return .unclean
+        if isCHKD {
+            let chkdskLSN = Int64(bitPattern: BinaryReader.uint64LE(page, at: 0x08) ?? 0)
+            return ParsedRestartPage(lsn: chkdskLSN, isClean: true, systemPageSize: sysPageSize)
+        }
+
+        // Restart area needs at least 16 bytes through flags (offset +0x0E..+0x0F).
+        guard restartAreaOffset >= 0x1E, restartAreaOffset + 16 <= page.count else {
+            return nil
+        }
+
+        guard let currentLSNRaw = BinaryReader.uint64LE(page, at: restartAreaOffset + 0x00),
+              let clientInUseList = BinaryReader.uint16LE(page, at: restartAreaOffset + 0x0C),
+              let restartFlags = BinaryReader.uint16LE(page, at: restartAreaOffset + 0x0E) else {
+            return nil
         }
 
         // LOGFILE_NO_CLIENT (0xFFFF) or RESTART_VOLUME_IS_CLEAN (0x0002) indicates a clean unmount.
         let noActiveClients = (clientInUseList == 0xFFFF)
         let restartCleanFlag = (restartFlags & 0x0002) != 0
-        return (noActiveClients || restartCleanFlag) ? .clean : .unclean
+        return ParsedRestartPage(
+            lsn: Int64(bitPattern: currentLSNRaw),
+            isClean: (noActiveClients || restartCleanFlag),
+            systemPageSize: sysPageSize
+        )
     }
 
     // MARK: - Root Directory (Record 5) & hiberfil.sys

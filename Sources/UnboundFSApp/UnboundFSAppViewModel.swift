@@ -37,6 +37,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
     @Published var pendingQuitConfirmation: Bool = false
     @Published var needsFullDiskAccessPrompt: Bool = false
+    @Published private(set) var hasFullDiskAccess: Bool = true
+    @Published var dismissedSetupBanner: Bool = false
     @Published var statusBanner: String?
     @Published var errorBanner: String?
 
@@ -72,8 +74,9 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
 
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
+        self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
-        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue))")
+        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess))")
         start()
 
         if self.checkUpdatesOnLaunch {
@@ -100,12 +103,35 @@ final class UnboundFSAppViewModel: ObservableObject {
 
     func refresh() {
         errorBanner = nil
+        refreshFullDiskAccessStatus()
         let updated = monitor.refreshNow()
         reconcileDrives(updated)
         log("drives", "Manual refresh detected \(drives.count) external NTFS volume(s)")
         statusBanner = drives.isEmpty
             ? "Scanned external disks — no external NTFS volumes connected."
             : "Found \(drives.count) external NTFS volume\(drives.count == 1 ? "" : "s")."
+    }
+
+    func refreshFullDiskAccessStatus() {
+        let granted = Self.checkFullDiskAccessGranted()
+        hasFullDiskAccess = granted
+        if granted {
+            needsFullDiskAccessPrompt = false
+        }
+    }
+
+    /// Strictly read-only (`O_RDONLY`) check for macOS Full Disk Access using the
+    /// current user's TCC database (`~/Library/Application Support/com.apple.TCC/TCC.db`),
+    /// which macOS protects behind `kTCCServiceSystemPolicyAllFiles`.
+    static func checkFullDiskAccessGranted() -> Bool {
+        let tccPath = NSHomeDirectory() + "/Library/Application Support/com.apple.TCC/TCC.db"
+        let fd = open(tccPath, O_RDONLY)
+        if fd >= 0 {
+            close(fd)
+            return true
+        }
+        let err = errno
+        return (err != EPERM && err != EACCES)
     }
 
     func activeReadWriteMount(for drive: DetectedDrive) -> ManagedReadWriteMount? {
@@ -136,6 +162,11 @@ final class UnboundFSAppViewModel: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    func revealAppInFinder() {
+        log("permissions", "Revealing \(Bundle.main.bundleURL.path) in Finder")
+        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
     func inspectPhysicalDrive(_ drive: DetectedDrive) {
@@ -389,15 +420,26 @@ final class UnboundFSAppViewModel: ObservableObject {
             return
         }
 
-        updateState = .downloading(version: update.tagName, progressMessage: "Starting download…")
+        updateState = .downloading(
+            version: update.tagName,
+            progress: UpdateProgress(fraction: 0.0, message: "Starting download…")
+        )
         log("updater", "Starting download & SHA-256 verification for \(update.tagName)")
 
         Task.detached(priority: .userInitiated) {
             do {
-                let outcome = try await self.updater.downloadVerifyAndInstall(update: update) { status in
+                let outcome = try await self.updater.downloadVerifyAndInstall(update: update) { progress in
                     Task { @MainActor in
-                        self.updateState = .downloading(version: update.tagName, progressMessage: status)
-                        self.log("updater", status)
+                        let previousMessage: String? = {
+                            if case .downloading(_, let prev) = self.updateState {
+                                return prev.message
+                            }
+                            return nil
+                        }()
+                        self.updateState = .downloading(version: update.tagName, progress: progress)
+                        if !progress.message.hasPrefix("Downloading "), previousMessage != progress.message {
+                            self.log("updater", "\(progress.percentInt)% — \(progress.message)")
+                        }
                     }
                 }
 
