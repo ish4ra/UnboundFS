@@ -194,29 +194,35 @@ internal struct NTFSMFTParser {
         }
     }
 
+    internal struct LogFileInspectionResult {
+        let state: JournalState
+        let isRecoverableV1: Bool
+        let detail: String?
+    }
+
     internal func inspectLogFile() -> JournalState {
         inspectLogFileDetailed().state
     }
 
-    internal func inspectLogFileDetailed() -> (state: JournalState, detail: String?) {
+    internal func inspectLogFileDetailed() -> LogFileInspectionResult {
         guard let record = readMFTRecord(number: Self.logFileRecordNumber) else {
-            return (.unreadable, "MFT record 2 unreadable")
+            return LogFileInspectionResult(state: .unreadable, isRecoverableV1: false, detail: "MFT record 2 unreadable")
         }
 
         let attributes = parseAttributes(in: record)
         guard let dataAttr = attributes.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
-            return (.unreadable, "$LogFile $DATA missing")
+            return LogFileInspectionResult(state: .unreadable, isRecoverableV1: false, detail: "$LogFile $DATA missing")
         }
 
         guard let headerProbe = readAttributeBytes(from: dataAttr, logicalOffset: 0, length: 512),
               headerProbe.count >= 4 else {
-            return (.unreadable, "$LogFile offset 0 unreadable")
+            return LogFileInspectionResult(state: .unreadable, isRecoverableV1: false, detail: "$LogFile offset 0 unreadable")
         }
 
         // Freshly formatted volumes (e.g., mkntfs) initialize $LogFile to all 0xFF (or 0x00).
         let sampleLen = min(headerProbe.count, 512)
         if headerProbe[0..<sampleLen].allSatisfy({ $0 == 0xFF }) || headerProbe[0..<sampleLen].allSatisfy({ $0 == 0x00 }) {
-            return (.uninitialized, nil)
+            return LogFileInspectionResult(state: .uninitialized, isRecoverableV1: false, detail: nil)
         }
 
         // NTFS $LogFile maintains two alternating restart pages: Page 0 at offset 0 and
@@ -239,19 +245,41 @@ internal struct NTFSMFTParser {
             }
         }
 
+        let chosen: ParsedRestartPage
+        let detail: String
         switch (page0, page1) {
         case (.some(let p0), .some(let p1)):
-            let latest = (p1.lsn > p0.lsn) ? p1 : p0
-            let detail = "p0=[\(p0.summaryTag)], p1=[\(p1.summaryTag)]"
-            return (latest.isClean ? .clean : .unclean, detail)
+            chosen = (p1.lsn > p0.lsn) ? p1 : p0
+            detail = "p0=[\(p0.summaryTag)], p1=[\(p1.summaryTag)]"
         case (.some(let p0), .none):
-            return (p0.isClean ? .clean : .unclean, "p0=[\(p0.summaryTag)], p1=none")
+            chosen = p0
+            detail = "p0=[\(p0.summaryTag)], p1=none"
         case (.none, .some(let p1)):
-            return (p1.isClean ? .clean : .unclean, "p0=none, p1=[\(p1.summaryTag)]")
+            chosen = p1
+            detail = "p0=none, p1=[\(p1.summaryTag)]"
         case (.none, .none):
             let magicHex = headerProbe.prefix(4).map { String(format: "%02X", $0) }.joined(separator: " ")
-            return (.unclean, "no valid RSTR/CHKD page (head=\(magicHex))")
+            return LogFileInspectionResult(
+                state: .unclean,
+                isRecoverableV1: false,
+                detail: "no valid RSTR/CHKD page (head=\(magicHex))"
+            )
         }
+
+        // Matching upstream ntfs-3g (libntfs-3g/volume.c:718): $LogFile v2.0 indicates
+        // Windows cached metadata / Fast Startup and is ALWAYS hard-blocked (non-recoverable).
+        if chosen.majorVersion == 2 && chosen.minorVersion == 0 {
+            return LogFileInspectionResult(state: .unclean, isRecoverableV1: false, detail: detail)
+        }
+
+        if chosen.isClean {
+            return LogFileInspectionResult(state: .clean, isRecoverableV1: false, detail: detail)
+        }
+
+        // Unclosed RSTR v1.1 (typical of Windows 10/11 USB Quick Removal) can be safely
+        // recovered by ntfs-3g ONLY with explicit user opt-in when no other safety gate tripped.
+        let recoverableV1 = (chosen.magic == "RSTR" && chosen.majorVersion == 1 && chosen.minorVersion == 1)
+        return LogFileInspectionResult(state: .unclean, isRecoverableV1: recoverableV1, detail: detail)
     }
 
     private func readAttributeBytes(from attr: NTFSAttribute, logicalOffset: UInt64, length: Int) -> [UInt8]? {

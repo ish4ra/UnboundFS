@@ -67,6 +67,7 @@ public enum SafetyReasonCode: String, Codable, Sendable, Equatable {
     case corruptedMetadata
     case dirtyVolume
     case windowsHibernated
+    case recoverableJournalV1
     case uncleanJournal
     case volumeUpgradePending
 }
@@ -173,6 +174,16 @@ public struct VolumeSafetyReport: Codable, Sendable, Equatable {
         self.defaultMountPolicy = defaultMountPolicy
         self.reasons = reasons
         self.metadata = metadata
+    }
+
+    /// Returns `true` only when the volume is NTFS, has zero hard safety blockers
+    /// (dirty bit, active hibernation, BitLocker, v2.0 cached journal, or metadata corruption),
+    /// and the sole finding is a recoverable Windows Quick-Removal v1.1 `$LogFile`.
+    public var isRecoverableV1JournalOnly: Bool {
+        filesystem == .ntfs
+            && verdict == .forcedReadOnly
+            && !reasons.isEmpty
+            && reasons.allSatisfy { $0.code == .recoverableJournalV1 }
     }
 }
 

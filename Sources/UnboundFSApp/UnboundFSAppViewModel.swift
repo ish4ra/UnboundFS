@@ -35,6 +35,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
+    @Published var pendingJournalRecoveryDrive: DetectedDrive?
     @Published var pendingQuitConfirmation: Bool = false
     @Published var needsFullDiskAccessPrompt: Bool = false
     @Published private(set) var hasFullDiskAccess: Bool = true
@@ -211,11 +212,27 @@ final class UnboundFSAppViewModel: ObservableObject {
 
     func requestEnableReadWrite(_ drive: DetectedDrive) {
         guard busyDriveID == nil else { return }
+        pendingJournalRecoveryDrive = nil
         pendingReadWriteConfirmationDrive = drive
     }
 
-    func confirmEnableReadWrite(_ drive: DetectedDrive) {
+    func requestRecoverAndEnableReadWrite(_ drive: DetectedDrive) {
+        guard busyDriveID == nil else { return }
         pendingReadWriteConfirmationDrive = nil
+        pendingJournalRecoveryDrive = drive
+    }
+
+    func confirmEnableReadWrite(_ drive: DetectedDrive) {
+        performRemountReadWrite(drive, allowRecoverableV1Journal: false)
+    }
+
+    func confirmRecoverAndEnableReadWrite(_ drive: DetectedDrive) {
+        performRemountReadWrite(drive, allowRecoverableV1Journal: true)
+    }
+
+    private func performRemountReadWrite(_ drive: DetectedDrive, allowRecoverableV1Journal: Bool) {
+        pendingReadWriteConfirmationDrive = nil
+        pendingJournalRecoveryDrive = nil
         guard busyDriveID == nil else { return }
         guard let coordinator else {
             errorBanner = "Bundled mount helpers are unavailable when running outside UnboundFS.app."
@@ -225,8 +242,10 @@ final class UnboundFSAppViewModel: ObservableObject {
         busyDriveID = drive.id
         errorBanner = nil
         needsFullDiskAccessPrompt = false
-        statusBanner = "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
-        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName))")
+        statusBanner = allowRecoverableV1Journal
+            ? "Recovering v1.1 journal and mounting \(drive.volumeName) Read/Write…"
+            : "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
+        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName), recoverV1=\(allowRecoverableV1Journal))")
 
         let uid = getuid()
         let gid = getgid()
@@ -237,7 +256,8 @@ final class UnboundFSAppViewModel: ObservableObject {
                     bsdName: drive.id,
                     volumeName: drive.volumeName,
                     uid: uid,
-                    gid: gid
+                    gid: gid,
+                    allowRecoverableV1Journal: allowRecoverableV1Journal
                 )
                 await MainActor.run {
                     switch outcome {
@@ -249,7 +269,8 @@ final class UnboundFSAppViewModel: ObservableObject {
                         )
                         self.inspectedReportsByBSD[drive.id] = report
                         self.needsFullDiskAccessPrompt = false
-                        self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint)")
+                        self.pendingJournalRecoveryDrive = nil
+                        self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint) (recoverV1=\(allowRecoverableV1Journal))")
                         self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
                         self.errorBanner = nil
                     case .blockedBySafetyGate(let report):
@@ -258,8 +279,14 @@ final class UnboundFSAppViewModel: ObservableObject {
                         let reasonSummary = report.reasons.map { "\($0.code.rawValue): \($0.summary)" }.joined(separator: " | ")
                         self.needsFullDiskAccessPrompt = report.reasons.contains(where: { $0.code == .fullDiskAccessRequired })
                         self.log("mount-rw", "Safety gate blocked /dev/\(drive.id): \(reasonSummary)")
-                        self.errorBanner = "Write mode blocked for \(drive.volumeName): \(summary.headline). \(summary.detail)"
-                        self.statusBanner = nil
+                        if !allowRecoverableV1Journal && report.isRecoverableV1JournalOnly {
+                            self.pendingJournalRecoveryDrive = drive
+                            self.errorBanner = nil
+                            self.statusBanner = nil
+                        } else {
+                            self.errorBanner = "Write mode blocked for \(drive.volumeName): \(summary.headline). \(summary.detail)"
+                            self.statusBanner = nil
+                        }
                     }
                     self.busyDriveID = nil
                 }

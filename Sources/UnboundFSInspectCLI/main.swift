@@ -86,6 +86,7 @@ private func printHumanReadable(_ report: VolumeSafetyReport) {
 private func runCLI() -> ExitCode {
     let args = Array(CommandLine.arguments.dropFirst())
     var jsonOutput = false
+    var allowRecoverableV1Journal = false
     var targetPath: String?
 
     for arg in args {
@@ -95,6 +96,8 @@ private func runCLI() -> ExitCode {
             return .eligibleForReadWrite
         case "--json":
             jsonOutput = true
+        case "--allow-recoverable-v1-journal":
+            allowRecoverableV1Journal = true
         default:
             if arg.hasPrefix("-") {
                 fputs("Error: unknown option '\(arg)'\n", stderr)
@@ -139,6 +142,9 @@ private func runCLI() -> ExitCode {
     case .eligibleForReadWrite:
         return .eligibleForReadWrite
     case .forcedReadOnly:
+        if allowRecoverableV1Journal && report.isRecoverableV1JournalOnly {
+            return .eligibleForReadWrite
+        }
         return .forcedReadOnly
     case .refused:
         return .refused

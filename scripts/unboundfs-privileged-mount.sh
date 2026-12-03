@@ -98,7 +98,7 @@ case "$ACTION" in
         fi
         ;;
 
-    mount-rw)
+    mount-rw|mount-rw-recover)
         INSPECT_BIN="${2:?missing inspect binary}"
         NTFS3G_BIN="${3:?missing ntfs-3g binary}"
         BSD_NAME="${4:?missing partition BSD name}"
@@ -116,10 +116,17 @@ case "$ACTION" in
             exit 65
         fi
 
+        INSPECT_EXTRA_ARGS=()
+        NTFS3G_RECOVER_OPT=""
+        if [[ "$ACTION" == "mount-rw-recover" ]]; then
+            INSPECT_EXTRA_ARGS+=(--allow-recoverable-v1-journal)
+            NTFS3G_RECOVER_OPT="recover,"
+        fi
+
         # 1. Mandatory strictly read-only safety inspection BEFORE mounting Read/Write
         UNMOUNTED_FOR_INSPECT=0
         set +e
-        REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
+        REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json ${INSPECT_EXTRA_ARGS[@]+"${INSPECT_EXTRA_ARGS[@]}"})"
         INSPECT_EXIT=$?
         set -e
 
@@ -131,7 +138,7 @@ case "$ACTION" in
                 if /usr/sbin/diskutil unmount "/dev/${BSD_NAME}" >/dev/null 2>&1; then
                     UNMOUNTED_FOR_INSPECT=1
                     set +e
-                    REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json)"
+                    REPORT_JSON="$("$INSPECT_BIN" "/dev/r${BSD_NAME}" --json ${INSPECT_EXTRA_ARGS[@]+"${INSPECT_EXTRA_ARGS[@]}"})"
                     INSPECT_EXIT=$?
                     set -e
                 fi
@@ -173,7 +180,7 @@ case "$ACTION" in
         export OPENMACFUSE_LOG="/tmp/unboundfs-openmacfuse.log"
         touch "$OPENMACFUSE_LOG" && chmod 644 "$OPENMACFUSE_LOG" || true
 
-        MOUNT_OPTS="rw,windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=${SAFE_VOLNAME}"
+        MOUNT_OPTS="rw,${NTFS3G_RECOVER_OPT}windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=${SAFE_VOLNAME}"
         if ! NTFS3G_ERR="$("$NTFS3G_BIN" -o "$MOUNT_OPTS" "/dev/${BSD_NAME}" "$MOUNT_POINT" 2>&1)"; then
             rmdir "$MOUNT_POINT" 2>/dev/null || true
             # Attempt to restore macOS read-only mount on failure

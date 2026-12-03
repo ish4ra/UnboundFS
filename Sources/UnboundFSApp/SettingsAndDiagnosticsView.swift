@@ -117,49 +117,41 @@ struct SettingsAndDiagnosticsView: View {
     }
 
     private var channelSelectorMenu: some View {
-        Menu {
+        HStack(spacing: 3) {
             ForEach(UpdateChannel.allCases, id: \.self) { channel in
+                let isSelected = (channel == viewModel.updateChannel)
                 Button {
-                    viewModel.setUpdateChannel(channel)
-                } label: {
-                    if channel == viewModel.updateChannel {
-                        Label(channel.displayName, systemImage: "checkmark")
-                    } else {
-                        Text(channel.displayName)
+                    if !isSelected {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                            viewModel.setUpdateChannel(channel)
+                        }
                     }
+                } label: {
+                    Text(channel == .stable ? "Stable" : "Beta")
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? ShearTheme.ink : ShearTheme.silver)
+                        .frame(width: 68, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(isSelected ? ShearTheme.ember : Color.clear)
+                        )
+                        .shadow(
+                            color: isSelected ? ShearTheme.ember.opacity(0.28) : .clear,
+                            radius: 3,
+                            y: 1
+                        )
                 }
+                .buttonStyle(.plain)
+                .disabled(isUpdateBusy)
             }
-        } label: {
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(viewModel.updateChannel == .beta ? ShearTheme.ember : ShearTheme.statusGreen)
-                    .frame(width: 6, height: 6)
-                Text(viewModel.updateChannel.displayName)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(ShearTheme.paper)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(ShearTheme.ember)
-                    .frame(width: 18, height: 18)
-                    .background(ShearTheme.ember.opacity(0.14))
-                    .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-            }
-            .padding(.leading, 9)
-            .padding(.trailing, 4)
-            .padding(.vertical, 4)
-            .frame(width: 168)
-            .background(ShearTheme.graphite)
-            .overlay(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .stroke(ShearTheme.ember.opacity(0.38), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .padding(3)
+        .background(ShearTheme.graphite)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(Color.white.opacity(0.11), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     @ViewBuilder
@@ -177,10 +169,10 @@ struct SettingsAndDiagnosticsView: View {
             HStack(spacing: 5) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 10.5))
-                    .foregroundStyle(ShearTheme.statusGreen)
+                    .foregroundStyle(ShearTheme.ember)
                 Text("You are on the latest \(viewModel.updateChannel.displayName) build.")
                     .font(.system(size: 10.8, weight: .medium))
-                    .foregroundStyle(ShearTheme.statusGreen)
+                    .foregroundStyle(ShearTheme.reversedEmber)
             }
 
         case .updateAvailable(let update):
