@@ -50,14 +50,48 @@ cleanup() {
 }
 trap cleanup EXIT
 
+run_inspect_checked() {
+    local dev_path="$1"
+    local expected_exit="$2"
+    local attempt=1
+    local out=""
+    local rc=0
+
+    while [[ "$attempt" -le 3 ]]; do
+        set +e
+        out="$(sudo "$INSPECT_BIN" "$dev_path" --json 2>&1)"
+        rc=$?
+        set -e
+        if [[ "$rc" -eq "$expected_exit" ]]; then
+            printf '%s\n' "$out"
+            return 0
+        fi
+        # Allow transient diskarbitrationd probe busy immediately after hdiutil attach
+        if [[ "$rc" -eq 20 ]] && printf '%s' "$out" | grep -q '"deviceBusy"'; then
+            sleep 1
+            attempt=$((attempt + 1))
+            continue
+        fi
+        break
+    done
+
+    local compact_out
+    compact_out="$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-800)"
+    echo "::error::unboundfs-inspect failed on ${dev_path}: exit=${rc} (expected ${expected_exit}) output=${compact_out}"
+    echo "$out" >&2
+    return 1
+}
+
 echo "==> [1/4] Attaching disposable clean-4k.img as a real macOS raw device via hdiutil..."
-CLEAN_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$CLEAN_COPY" | awk 'NR==1 {print $1}')"
+HDI_OUT="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$CLEAN_COPY")"
+echo "$HDI_OUT"
+CLEAN_DEV="$(printf '%s\n' "$HDI_OUT" | awk 'NR==1 {print $1}')"
 CLEAN_RDEV="${CLEAN_DEV/\/dev\/disk/\/dev\/rdisk}"
 echo "    Attached block=$CLEAN_DEV raw=$CLEAN_RDEV"
 
 echo "==> [2/4] Verifying unboundfs-inspect on real macOS $CLEAN_RDEV and $CLEAN_DEV..."
 for DEV_PATH in "$CLEAN_RDEV" "$CLEAN_DEV"; do
-    OUT="$(sudo "$INSPECT_BIN" "$DEV_PATH" --json)"
+    OUT="$(run_inspect_checked "$DEV_PATH" 0)"
     echo "    $DEV_PATH -> $OUT"
     python3 - "$OUT" "$DEV_PATH" <<'PY'
 import json, sys
@@ -75,15 +109,8 @@ HIBER_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$H
 HIBER_RDEV="${HIBER_DEV/\/dev\/disk/\/dev\/rdisk}"
 echo "    Attached hiberfil raw=$HIBER_RDEV"
 
-set +e
-HIBER_OUT="$(sudo "$INSPECT_BIN" "$HIBER_RDEV" --json)"
-HIBER_EXIT=$?
-set -e
-echo "    $HIBER_RDEV (exit $HIBER_EXIT) -> $HIBER_OUT"
-if [[ "$HIBER_EXIT" -ne 10 ]]; then
-    echo "FAIL: expected exit 10 for hiberfil on $HIBER_RDEV, got $HIBER_EXIT" >&2
-    exit 1
-fi
+HIBER_OUT="$(run_inspect_checked "$HIBER_RDEV" 10)"
+echo "    $HIBER_RDEV (exit 10) -> $HIBER_OUT"
 python3 - "$HIBER_OUT" <<'PY'
 import json, sys
 report = json.loads(sys.argv[1])
@@ -105,13 +132,16 @@ MOUNT_UID="$(id -u)"
 MOUNT_GID="$(id -g)"
 MOUNT_OPTS="rw,windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=UBFS_RAWDEV"
 
-sudo "$NTFS3G_BIN" -o "$MOUNT_OPTS" "$CLEAN_RDEV" "$MNT_DIR"
+if ! sudo "$NTFS3G_BIN" -o "$MOUNT_OPTS" "$CLEAN_RDEV" "$MNT_DIR"; then
+    echo "::error::ntfs-3g failed to mount ${CLEAN_RDEV} at ${MNT_DIR}"
+    exit 1
+fi
 MOUNTED=1
 
 printf 'Verified on real macOS /dev/rdisk*!\n' > "$MNT_DIR/rawdev-check.txt"
 ACTUAL="$(cat "$MNT_DIR/rawdev-check.txt")"
 if [[ "$ACTUAL" != "Verified on real macOS /dev/rdisk*!" ]]; then
-    echo "FAIL: read-back mismatch on $CLEAN_RDEV: '$ACTUAL'" >&2
+    echo "::error::read-back mismatch on ${CLEAN_RDEV}: ${ACTUAL}"
     exit 1
 fi
 
@@ -120,7 +150,7 @@ sudo /sbin/umount "$MNT_DIR"
 MOUNTED=0
 sleep 1
 
-POST_OUT="$(sudo "$INSPECT_BIN" "$CLEAN_RDEV" --json)"
+POST_OUT="$(run_inspect_checked "$CLEAN_RDEV" 0)"
 python3 - "$POST_OUT" <<'PY'
 import json, sys
 report = json.loads(sys.argv[1])
