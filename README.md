@@ -5,90 +5,87 @@
   </picture>
 </p>
 
-<p align="center"><b>A free and open-source macOS utility for using Windows and Linux drives on a Mac.</b></p>
+<p align="center"><b>A free and open-source native macOS utility for using Windows (NTFS) and future Linux drives on a Mac — no kexts, no SIP disable, no paid license.</b></p>
 
 > [!IMPORTANT]
-> **UnboundFS is in pre-release testing (Phase 4 — Standalone DMG Packaging Ready; Pending Physical USB
-> Sign-Off).** All cross-OS CI checks pass (`ubuntu-latest`, `macos-15` Apple Silicon live R/O + R/W +
-> `.dmg`, Linux `ntfs3`, and Microsoft Windows `chkdsk` exit 0), while physical-drive testing on owner
-> Apple Silicon hardware is still pending before tagging `v0.1.0-alpha.1`. Always back up important data
-> before enabling write mode.
+> **UnboundFS is in Public Beta (`v0.2.0-beta.1`).** Physical external NTFS USB Read/Write has been
+> verified on Apple Silicon M1 (`macOS 15.6.1 Sequoia`), and all 4 cross-OS CI verification jobs pass
+> (`ubuntu-latest`, `macos-15` Universal `arm64 + x86_64` + live `/dev/rdisk*` / `/dev/disk*` tests,
+> Linux kernel `ntfs3`, and Microsoft Windows `chkdsk`). Physical Windows PC cross-OS verification on a
+> real USB stick is still queued prior to `v1.0.0`. Always keep backups of important data before enabling
+> write mode.
 
-## Vision
+## Highlights
 
-Plugging a Windows-formatted drive into a Mac should just work. UnboundFS aims to become a polished,
-native macOS app that lets you use external SSDs, hard drives and USB sticks formatted for Windows
-(NTFS first) and, later, Linux (`ext2/3/4`), without buying a commercial driver, disabling SIP, or
-requiring a paid Apple Developer membership.
+- **100% Free & Open Source (`GPL-2.0-or-later`):** Zero paid tiers, zero subscriptions, zero accounts, zero telemetry.
+- **Zero Kernel Extensions & Zero SIP Disable:** Runs completely in user space via statically linked **`OpenMacFUSE`** (MIT, in-process localhost NFSv4.0) + **`ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`). Works on Apple Silicon and Intel Macs with standard macOS security enabled.
+- **Universal macOS App (`arm64` + `x86_64`):** Native SwiftUI + AppKit menu bar app styled in **Shear (Silver & Ember)** — not an Electron or web wrapper.
+- **Data Integrity First (`O_RDONLY` Pre-Mount Safety Gate):**
+  - External NTFS volumes always default to **Read-Only**.
+  - Inspects raw `/dev/rdisk*` partitions strictly `O_RDONLY` before unmounting or enabling writes.
+  - Hard-blocks **BitLocker** (`-FVE-FS-`), dirty **`$Volume`** flags (`0x0001`), active Windows **Fast Startup / `hiberfil.sys`**, **`$LogFile` v2.0** Windows cached metadata, and torn/corrupt MFT headers.
+  - Offers explicit user-confirmed recovery (`ntfs-3g -o rw,recover`) only when the sole finding is a Windows 10/11 USB **Quick-Removal v1.1** unclosed journal.
+  - Enforces `windows_names`, Unicode NFC normalization, Safe Eject (never force-unmounts open files), Switch back to Read-Only, and a Safe-Quit active-mount guard.
+- **Built-In SHA-256 Verified Self-Updater:** Separate **Stable** and **Beta** channels with live `0% → 100%` download progress, strict GitHub HTTPS host allowlist, streaming SHA-256 verification, `codesign` verification, and atomic in-place relaunch.
+- **Resilient Everyday Ergonomics:** Auto-recovers already-active OpenMacFUSE Read/Write mounts after app restart or Sleep/Wake, optional auto-open in Finder on R/W mount, native Launch at Login (`SMAppService`), and 1-click sanitized **Copy Diagnostics Log**.
 
-## Goals (planned, not yet implemented unless marked below)
+## Installation (Universal: Apple Silicon & Intel)
 
-- **Implemented (Phase 2a):** Strictly read-only (`O_RDONLY`) pre-mount NTFS safety inspector (`NTFSVolumeInspector`) and `unboundfs-inspect` CLI detecting BitLocker (`-FVE-FS-`), dirty `$Volume` flags, unclean `$LogFile` journals, active `hiberfil.sys` Windows Fast Startup/hibernation, and truncated/malformed headers
-- **Implemented (Phase 2b):** Reproducible build script for statically linked **`OpenMacFUSE` (MIT) + `ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`), `OpenMacFUSEBackend` (`UnboundFSCore.MountBackend`), and live macOS 15 Apple Silicon read-only disposable-image CI verification
-- **Implemented (Phase 2c):** Native macOS SwiftUI + AppKit Menu Bar App (`UnboundFS.app`) styled with approved **Shear (Silver & Ember)** tokens/icons, live Disk Arbitration external NTFS drive monitor, plain-language read-only safety diagnostics, disposable image inspector, Open in Finder, and Safe Eject
-- **Implemented (Phase 3a):** Guarded explicit opt-in NTFS Read/Write via `PhysicalMountCoordinator` + bundled `unboundfs-privileged-mount.sh` (strict `disk0` block, mandatory pre-mount `O_RDONLY` inspection, `windows_names`, Unicode NFC, Switch to Read-Only, Safe Eject) + cross-OS CI verification with **Microsoft Windows `chkdsk`** and **Linux kernel `ntfs3`**
-- **Implemented (Phase 4):** Standalone compressed `.dmg` installer packager (`scripts/create-dmg.sh` + SHA-256), in-app Setup & Safety Guide, native SHA-256-verified **In-App Updater** with distinct **Stable** & **Beta** channels (`GitHub Releases`), Launch at Login (`SMAppService`), Safe-Quit active-mount guard, 1-click **Copy Diagnostics Log**, and manual draft-release workflow (`.github/workflows/release-dmg.yml`)
-- **Planned (Phase 5):** Optional FSKit backend if a paid Apple Developer membership is acquired later, and Linux `ext2/3/4` (HFS+ is already native on macOS and `hfsprogs` is excluded due to APSL 2.0 GPL incompatibility)
+Download the latest `UnboundFS-*-macOS-universal.dmg` (and optional `.sha256`) from [GitHub Releases](https://github.com/ish4ra/UnboundFS/releases):
 
-## Commitments
+1. Open the `.dmg` and drag **`UnboundFS.app`** into **`Applications`**.
+2. **One-Time macOS Permissions (Free Ad-Hoc Build):**
+   - **Gatekeeper (first launch):** Open UnboundFS from Applications. If macOS blocks it, open **System Settings → Privacy & Security → Open Anyway**.
+   - **Full Disk Access:** Required by macOS to read `/dev/rdisk*` raw NTFS partitions. Click **Open Full Disk Access** inside UnboundFS (or go to **System Settings → Privacy & Security → Full Disk Access**), enable **UnboundFS**, and click **Quit & Reopen**. *(After an in-app update on ad-hoc builds, toggle UnboundFS off and back on once.)*
+3. **Using an External NTFS Drive:**
+   - Plug in your external NTFS drive (macOS mounts it Read-Only by default).
+   - Click the **UnboundFS** icon in the menu bar → **Enable R/W** → confirm and enter your macOS administrator password (and allow *"network volumes"* once).
+   - Always click **Eject** or **Read-Only** before unplugging the drive.
 
-UnboundFS is and will remain **free and open-source software**:
+## Supported Platforms
 
-- No paid or premium editions, subscriptions, trials or advertisements
-- No accounts and no telemetry; works offline
-- Native macOS app (Swift), not a web wrapper
-- No kernel extensions, no disabling SIP, and no Reduced Security on Apple Silicon
-- Data integrity before features: read-only by default; when in doubt, force read-only
+- **macOS 14 Sonoma & macOS 15 Sequoia** (and later), **Apple Silicon (`arm64`) & Intel (`x86_64`)** Universal binaries.
 
-## Intended platforms
-
-Apple Silicon (M1+) and, where feasible, Intel Macs, on macOS 15 Sequoia and macOS 26 Tahoe or later.
-
-## Project status
+## Project Roadmap & Status
 
 | Phase | Status |
 |---|---|
-| 0 — Visual identity | **Done.** Owner-approved **Shear (Silver & Ember)** in [`design/brand/`](design/brand/). |
-| 1 — Technical feasibility | **Done.** See [`docs/research/phase-1-feasibility.md`](docs/research/phase-1-feasibility.md) and [`docs/architecture/ADR-001-backend-and-safety.md`](docs/architecture/ADR-001-backend-and-safety.md). |
-| 2a — Core scaffold & read-only inspector | **Done.** `UnboundFSCore`, `NTFSVolumeInspector`, `unboundfs-inspect` CLI, unit tests, and disposable-image CI. |
-| 2b — `OpenMacFUSE` + `ntfs-3g` read-only spike | **Done.** Live-verified on macOS 15 Apple Silicon CI ([`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md)). |
-| 2c — Native macOS Menu Bar App (`UnboundFS.app`) | **Done.** Disk Arbitration monitor, Shear UI, disposable image inspector, safe eject, and `.app` bundler. |
-| 3a — Guarded opt-in Read/Write & Cross-OS CI | **Done (CI-verified).** Physical drive unmount/remount flow, `Enable R/W` UI, Linux `ntfs3` & Microsoft Windows `chkdsk` pass. |
-| 4 — Standalone `.dmg`, In-App Updater & Diagnostics | **Implemented.** Verified UDZO `.dmg` + SHA-256 packager, Stable/Beta SHA-256 in-app self-updater, Launch at Login, Safe-Quit guard, 1-click Diagnostics export, and Setup Guide. Ready for owner M1 physical-USB verification. |
+| 0 — Visual identity | **Done.** Approved **Shear (Silver & Ember)** brand system in [`design/brand/`](design/brand/). |
+| 1 — Technical feasibility & architecture | **Done.** [`docs/research/phase-1-feasibility.md`](docs/research/phase-1-feasibility.md) & [`docs/architecture/ADR-001-backend-and-safety.md`](docs/architecture/ADR-001-backend-and-safety.md). |
+| 2 — `O_RDONLY` inspector, `OpenMacFUSE` spike & Menu Bar App | **Done.** `UnboundFSCore`, `CRawDiskIO`, `NTFSVolumeInspector`, `OpenMacFUSEBackend`, `UnboundFSDriveMonitor`, `UnboundFS.app`. |
+| 3 — Guarded Read/Write & Cross-OS CI | **Done (CI + M1 hardware-verified).** Linux `ntfs3`, Microsoft Windows `chkdsk`, live macOS `/dev/rdisk*` + `/dev/disk*`, and M1 `macOS 15.6.1` physical USB R/W verified. |
+| 4 — Standalone Universal DMG, In-App Updater & Shear Polish | **Done.** Verified UDZO Universal `.dmg` + `.sha256`, live `%` self-updater (`Stable`/`Beta`), active mount recovery across restarts/sleep-wake, Launch at Login, and 1-click Diagnostics. |
+| 5 — `v1.0.0` Stable & Future Filesystems | **In Progress.** Queued: physical Windows PC `chkdsk` verification on a Mac-written USB drive & Intel hardware check before `v1.0.0` Stable; future Linux `ext2/3/4` backend and optional FSKit backend. |
 
-## Installation & building (Universal: Apple Silicon & Intel)
-
-1. Open the `UnboundFS-*-macOS-universal.dmg` disk image and drag **`UnboundFS.app`** into **`Applications`**.
-2. **First launch on macOS 15 Sequoia:** Because UnboundFS is free open-source software distributed without a paid Apple Developer membership, approve first launch once in **System Settings → Privacy & Security → Open Anyway**.
-3. Plug in an external Windows NTFS drive, click the **UnboundFS** menu bar icon, and choose **Enable R/W** when you need write access (enter your macOS administrator password and allow *"network volumes"* once). Always click **Eject** or **Read-Only** before unplugging.
-
-Build from source on macOS:
+## Building from Source (macOS)
 
 ```sh
 swift build
 swift test
 
-# Build statically linked OpenMacFUSE + ntfs-3g 2026.11.30, UnboundFS.app, and standalone DMG
+# Build Universal (arm64 + x86_64) statically linked OpenMacFUSE + ntfs-3g 2026.11.30,
+# package UnboundFS.app, and create a verified UDZO DMG + SHA-256:
 ./scripts/build-openmacfuse-ntfs3g.sh .build/openmacfuse-ntfs3g
 ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
-./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.1.0-alpha.1
+./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.2.0-beta.1
 ```
 
-For technical details on the static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build, see [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md).
+See [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md) for details on the pinned static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build, and [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 ## Brand
 
 <img src="design/brand/app-icon/png/AppIcon-default-1024.png" width="96" align="left" alt="UnboundFS app icon">
 
-The identity is a storage disc split along a fault line, with the boundary itself exposed in Ember.
-Assets, colours and usage rules are in [`design/brand/`](design/brand/) and the
-[brand guidelines](design/brand/GUIDELINES.md). Earlier concepts are preserved in
-[`design/archive/`](design/archive/).
+The identity is a storage disc split along a fault line, with the boundary itself exposed in Ember (`#FF5A2C`).
+Assets, colours and usage rules live in [`design/brand/`](design/brand/) and the
+[brand guidelines](design/brand/GUIDELINES.md). Earlier concepts and UI snapshots are preserved in
+[`design/archive/`](design/archive/) and `archive/*` branches.
 <br clear="left">
 
-## License
+## License & Attributions
 
-UnboundFS is licensed under the [GNU General Public License v2.0 or later](LICENSE) (`GPL-2.0-or-later`).
+- **UnboundFS:** [GNU General Public License v2.0 or later](LICENSE) (`GPL-2.0-or-later`)
+- **OpenMacFUSE** ([`ntfstool/openmacfuse`](https://github.com/ntfstool/openmacfuse)): MIT License
+- **ntfs-3g 2026.11.30** ([`tuxera/ntfs-3g`](https://github.com/tuxera/ntfs-3g)): `GPL-2.0-or-later`
 
-Windows is a trademark of Microsoft Corporation; macOS and Finder are trademarks of Apple Inc. UnboundFS is an independent project and is not affiliated
-with Microsoft, Apple, Tuxera or Paragon Software.
+Windows is a trademark of Microsoft Corporation; macOS and Finder are trademarks of Apple Inc. UnboundFS is an independent open-source project and is not affiliated with Microsoft, Apple, Tuxera, or Paragon Software.

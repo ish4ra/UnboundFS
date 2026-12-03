@@ -14,7 +14,7 @@ import UnboundFSDriveMonitor
 struct ManagedReadWriteMount: Equatable {
     let bsdName: String
     let mountPoint: String
-    let safetyReport: VolumeSafetyReport
+    let safetyReport: VolumeSafetyReport?
 }
 
 @MainActor
@@ -22,6 +22,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private enum DefaultsKeys {
         static let updateChannel = "UnboundFS.UpdateChannel"
         static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
+        static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMount"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
@@ -32,6 +33,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var updateState: UpdateState = .idle
     @Published private(set) var updateChannel: UpdateChannel
     @Published private(set) var checkUpdatesOnLaunch: Bool
+    @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
@@ -48,6 +50,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let coordinator: PhysicalMountCoordinator?
     private let updater: InAppUpdater
     private let logger = DiagnosticsLogger(maxEntries: 500)
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     init(
         monitor: any DriveMonitoring = DiskArbitrationMonitor(),
@@ -74,11 +78,19 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.checkUpdatesOnLaunch = true
         }
 
+        if defaults.object(forKey: DefaultsKeys.openInFinderOnMount) != nil {
+            self.openInFinderOnMount = defaults.bool(forKey: DefaultsKeys.openInFinderOnMount)
+        } else {
+            self.openInFinderOnMount = true
+        }
+
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
         log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess))")
+        installSleepWakeObservers()
         start()
+        syncLiveOpenMacFUSEMounts(reason: "launch")
 
         if self.checkUpdatesOnLaunch {
             checkForUpdates(manual: false)
@@ -107,10 +119,17 @@ final class UnboundFSAppViewModel: ObservableObject {
         refreshFullDiskAccessStatus()
         let updated = monitor.refreshNow()
         reconcileDrives(updated)
+        syncLiveOpenMacFUSEMounts(reason: "refresh")
         log("drives", "Manual refresh detected \(drives.count) external NTFS volume(s)")
         statusBanner = drives.isEmpty
             ? "Scanned external disks — no external NTFS volumes connected."
             : "Found \(drives.count) external NTFS volume\(drives.count == 1 ? "" : "s")."
+    }
+
+    func setOpenInFinderOnMount(_ enabled: Bool) {
+        openInFinderOnMount = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKeys.openInFinderOnMount)
+        log("settings", "Open in Finder after enabling R/W set to \(enabled)")
     }
 
     func refreshFullDiskAccessStatus() {
@@ -273,6 +292,9 @@ final class UnboundFSAppViewModel: ObservableObject {
                         self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint) (recoverV1=\(allowRecoverableV1Journal))")
                         self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
                         self.errorBanner = nil
+                        if self.openInFinderOnMount {
+                            NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
+                        }
                     case .blockedBySafetyGate(let report):
                         self.inspectedReportsByBSD[drive.id] = report
                         let summary = DriveDiagnosticsPresenter.summarize(report: report)
@@ -581,16 +603,118 @@ final class UnboundFSAppViewModel: ObservableObject {
     }
 
     private func terminateNow() {
+        let nc = NSWorkspace.shared.notificationCenter
+        if let sleepObserver { nc.removeObserver(sleepObserver) }
+        if let wakeObserver { nc.removeObserver(wakeObserver) }
         monitor.stopMonitoring()
         NSApplication.shared.terminate(nil)
+    }
+
+    // MARK: - Sleep / Wake & Active OpenMacFUSE Mount Recovery
+
+    private func installSleepWakeObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+
+        sleepObserver = nc.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.log("power", "macOS entering sleep (activeManagedRW=\(self.managedReadWriteMounts.count))")
+            }
+        }
+
+        wakeObserver = nc.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.log("power", "macOS woke from sleep — refreshing external drives and active R/W mounts")
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                self.refreshFullDiskAccessStatus()
+                let updated = self.monitor.refreshNow()
+                self.reconcileDrives(updated)
+                self.syncLiveOpenMacFUSEMounts(reason: "wake")
+            }
+        }
+    }
+
+    private func syncLiveOpenMacFUSEMounts(reason: String) {
+        Task.detached(priority: .utility) {
+            let liveMounts = ActiveOpenMacFUSEMountDetector.detectLiveMounts()
+            await MainActor.run {
+                var mergedMounts = self.managedReadWriteMounts
+                let liveBSDs = Set(liveMounts.map(\.bsdName))
+
+                // Remove any tracked mount that is no longer active on the system.
+                mergedMounts = mergedMounts.filter { liveBSDs.contains($0.key) }
+
+                var recoveredCount = 0
+                for active in liveMounts {
+                    if mergedMounts[active.bsdName] == nil {
+                        recoveredCount += 1
+                    }
+                    let existingReport = mergedMounts[active.bsdName]?.safetyReport
+                        ?? self.inspectedReportsByBSD[active.bsdName]
+                    mergedMounts[active.bsdName] = ManagedReadWriteMount(
+                        bsdName: active.bsdName,
+                        mountPoint: active.mountPoint,
+                        safetyReport: existingReport
+                    )
+                }
+
+                self.managedReadWriteMounts = mergedMounts
+                if recoveredCount > 0 {
+                    self.log("mount-rw", "Recovered \(recoveredCount) active OpenMacFUSE R/W mount(s) on \(reason)")
+                }
+                self.mergeManagedMountsIntoDriveList()
+            }
+        }
     }
 
     // MARK: - Helpers
 
     private func reconcileDrives(_ incoming: [DetectedDrive]) {
-        let incomingIDs = Set(incoming.map(\.id))
-        managedReadWriteMounts = managedReadWriteMounts.filter { incomingIDs.contains($0.key) }
         drives = incoming
+        if !managedReadWriteMounts.isEmpty {
+            let fm = FileManager.default
+            managedReadWriteMounts = managedReadWriteMounts.filter { fm.fileExists(atPath: $0.value.mountPoint) }
+            syncLiveOpenMacFUSEMounts(reason: "disk-change")
+        }
+        mergeManagedMountsIntoDriveList()
+    }
+
+    private func mergeManagedMountsIntoDriveList() {
+        var byID: [String: DetectedDrive] = Dictionary(uniqueKeysWithValues: drives.map { ($0.id, $0) })
+
+        // Ensure every active OpenMacFUSE R/W mount remains visible in the UI even if
+        // Apple's built-in NTFS driver has unmounted it and the app was restarted.
+        for (bsdName, managed) in managedReadWriteMounts where byID[bsdName] == nil {
+            let mountURL = URL(fileURLWithPath: managed.mountPoint)
+            let vals = try? mountURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
+            let totalBytes = vals?.volumeTotalCapacity.map { UInt64(max(0, $0)) }
+            let availBytes = vals?.volumeAvailableCapacity.map { UInt64(max(0, $0)) }
+
+            byID[bsdName] = DetectedDrive(
+                id: bsdName,
+                wholeDiskBSDName: DiskArbitrationDescriptionParser.wholeDiskName(from: bsdName),
+                volumeName: mountURL.lastPathComponent,
+                filesystemKindName: "ntfs",
+                mountPoint: managed.mountPoint,
+                isInternal: false,
+                isRemovable: true,
+                isMediaWritable: true,
+                totalBytes: totalBytes,
+                availableBytes: availBytes,
+                safetyReport: managed.safetyReport
+            )
+        }
+
+        drives = byID.values.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 
     private func log(_ category: String, _ message: String) {
