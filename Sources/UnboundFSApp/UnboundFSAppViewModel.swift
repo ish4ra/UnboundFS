@@ -23,6 +23,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let updateChannel = "UnboundFS.UpdateChannel"
         static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMount"
+        static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
@@ -34,6 +35,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var updateChannel: UpdateChannel
     @Published private(set) var checkUpdatesOnLaunch: Bool
     @Published private(set) var openInFinderOnMount: Bool
+    @Published private(set) var promptOnDriveConnect: Bool
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
@@ -50,6 +52,9 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let coordinator: PhysicalMountCoordinator?
     private let updater: InAppUpdater
     private let logger = DiagnosticsLogger(maxEntries: 500)
+    private let plugInPromptController = DrivePlugInPromptWindowController()
+    private var promptTracker = NewDrivePromptTracker()
+    private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
 
@@ -82,6 +87,12 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.openInFinderOnMount = defaults.bool(forKey: DefaultsKeys.openInFinderOnMount)
         } else {
             self.openInFinderOnMount = true
+        }
+
+        if defaults.object(forKey: DefaultsKeys.promptOnDriveConnect) != nil {
+            self.promptOnDriveConnect = defaults.bool(forKey: DefaultsKeys.promptOnDriveConnect)
+        } else {
+            self.promptOnDriveConnect = true
         }
 
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
@@ -130,6 +141,15 @@ final class UnboundFSAppViewModel: ObservableObject {
         openInFinderOnMount = enabled
         UserDefaults.standard.set(enabled, forKey: DefaultsKeys.openInFinderOnMount)
         log("settings", "Open in Finder after enabling R/W set to \(enabled)")
+    }
+
+    func setPromptOnDriveConnect(_ enabled: Bool) {
+        promptOnDriveConnect = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKeys.promptOnDriveConnect)
+        if !enabled {
+            plugInPromptController.dismiss()
+        }
+        log("settings", "Prompt on external NTFS plug-in set to \(enabled)")
     }
 
     func refreshFullDiskAccessStatus() {
@@ -258,6 +278,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             return
         }
 
+        promptTracker.markPrompted(drive.id)
         busyDriveID = drive.id
         errorBanner = nil
         needsFullDiskAccessPrompt = false
@@ -327,6 +348,8 @@ final class UnboundFSAppViewModel: ObservableObject {
         guard busyDriveID == nil else { return }
         guard let managed = managedReadWriteMounts[drive.id], let coordinator else { return }
 
+        promptTracker.markPrompted(drive.id)
+        plugInPromptController.dismiss(ifMatching: drive.id)
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Flushing and switching \(drive.volumeName) back to Read-Only…"
@@ -355,6 +378,8 @@ final class UnboundFSAppViewModel: ObservableObject {
 
     func safeEject(_ drive: DetectedDrive) {
         guard busyDriveID == nil else { return }
+        promptTracker.markPrompted(drive.id)
+        plugInPromptController.dismiss(ifMatching: drive.id)
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Safely ejecting \(drive.volumeName)…"
@@ -603,6 +628,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     }
 
     private func terminateNow() {
+        plugInPromptController.dismiss()
         let nc = NSWorkspace.shared.notificationCenter
         if let sleepObserver { nc.removeObserver(sleepObserver) }
         if let wakeObserver { nc.removeObserver(wakeObserver) }
@@ -665,6 +691,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                         mountPoint: active.mountPoint,
                         safetyReport: existingReport
                     )
+                    self.promptTracker.markPrompted(active.bsdName)
                 }
 
                 self.managedReadWriteMounts = mergedMounts
@@ -686,6 +713,36 @@ final class UnboundFSAppViewModel: ObservableObject {
             syncLiveOpenMacFUSEMounts(reason: "disk-change")
         }
         mergeManagedMountsIntoDriveList()
+
+        let activeDriveIDs = Set(drives.map(\.id))
+        if !inspectedReportsByBSD.isEmpty {
+            inspectedReportsByBSD = inspectedReportsByBSD.filter { activeDriveIDs.contains($0.key) }
+        }
+
+        if let activePromptID = plugInPromptController.activeDriveID,
+           !activeDriveIDs.contains(activePromptID) {
+            plugInPromptController.dismiss(ifMatching: activePromptID)
+        }
+
+        let newlyConnected = promptTracker.process(
+            drives: drives,
+            activeManagedBSDs: Set(managedReadWriteMounts.keys)
+        )
+
+        if Date() < startupGraceDeadline {
+            for drive in drives {
+                promptTracker.markPrompted(drive.id)
+            }
+            return
+        }
+
+        if let drive = newlyConnected,
+           promptOnDriveConnect,
+           isPrivilegedHelperAvailable,
+           busyDriveID == nil {
+            log("ui", "New external NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — showing plug-in R/W prompt")
+            plugInPromptController.show(drive: drive, viewModel: self)
+        }
     }
 
     private func mergeManagedMountsIntoDriveList() {
