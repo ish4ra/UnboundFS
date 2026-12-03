@@ -86,7 +86,7 @@ echo "==> [1/4] Attaching disposable clean-4k.img as a real macOS raw device via
 HDI_OUT="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$CLEAN_COPY")"
 echo "$HDI_OUT"
 CLEAN_DEV="$(printf '%s\n' "$HDI_OUT" | awk 'NR==1 {print $1}')"
-CLEAN_RDEV="${CLEAN_DEV/\/dev\/disk/\/dev\/rdisk}"
+CLEAN_RDEV="/dev/r${CLEAN_DEV#/dev/}"
 echo "    Attached block=$CLEAN_DEV raw=$CLEAN_RDEV"
 
 echo "==> [2/4] Verifying unboundfs-inspect on real macOS $CLEAN_RDEV and $CLEAN_DEV..."
@@ -107,7 +107,7 @@ done
 
 echo "==> [3/4] Verifying unaligned 4-byte hiberfil.sys read on real macOS /dev/rdisk*..."
 HIBER_DEV="$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$HIBER_COPY" | awk 'NR==1 {print $1}')"
-HIBER_RDEV="${HIBER_DEV/\/dev\/disk/\/dev\/rdisk}"
+HIBER_RDEV="/dev/r${HIBER_DEV#/dev/}"
 echo "    Attached hiberfil raw=$HIBER_RDEV"
 
 run_inspect_checked "$HIBER_RDEV" 10
