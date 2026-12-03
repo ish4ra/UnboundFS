@@ -54,6 +54,10 @@ struct DriveListPopoverView: View {
                 if let pendingDrive = viewModel.pendingReadWriteConfirmationDrive {
                     readWriteConfirmationCard(for: pendingDrive)
                 }
+
+                if let recoveryDrive = viewModel.pendingJournalRecoveryDrive {
+                    journalRecoveryConfirmationCard(for: recoveryDrive)
+                }
             }
 
             Divider()
@@ -420,6 +424,54 @@ struct DriveListPopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
+    private func journalRecoveryConfirmationCard(for drive: DetectedDrive) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Recover Windows USB Journal on \(drive.volumeName)?")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+            }
+
+            Text("This drive has an unclosed v1.1 $LogFile (common when unplugged from Windows using Quick Removal). No dirty flag, Windows Fast Startup, or BitLocker was found. Confirm to let ntfs-3g recover the v1.1 journal and mount Read/Write — or cancel and safely eject it on Windows first.")
+                .font(.system(size: 10.8))
+                .foregroundStyle(ShearTheme.silver)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 8) {
+                Button("Keep Read-Only") {
+                    viewModel.pendingJournalRecoveryDrive = nil
+                }
+                .font(.system(size: 11.2, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+
+                Button("Recover & Enable R/W") {
+                    viewModel.confirmRecoverAndEnableReadWrite(drive)
+                }
+                .font(.system(size: 11.2, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.ember)
+                .foregroundStyle(ShearTheme.ink)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.55), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
     // MARK: - Empty State
 
     private var emptyDrivesCard: some View {
@@ -579,6 +631,23 @@ struct DriveListPopoverView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
+            } else if managedRW == nil,
+                      let report = effectiveReport,
+                      report.isRecoverableV1JournalOnly,
+                      viewModel.isPrivilegedHelperAvailable {
+                Button {
+                    viewModel.requestRecoverAndEnableReadWrite(drive)
+                } label: {
+                    Label("Recover v1.1 Journal & Enable R/W", systemImage: "arrow.clockwise.circle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
             } else if managedRW == nil && effectiveReport == nil && viewModel.isPrivilegedHelperAvailable {
                 Button {
                     viewModel.inspectPhysicalDrive(drive)

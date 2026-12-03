@@ -101,6 +101,7 @@ struct SyntheticNTFSImageBuilder {
         case cleanRSTR
         case uncleanRSTR
         case dualRSTR(page0Clean: Bool, page0LSN: UInt64, page1Clean: Bool, page1LSN: UInt64)
+        case versionedRSTR(major: UInt16, minor: UInt16, isClean: Bool)
         case corruptMagic
     }
 
@@ -244,10 +245,18 @@ struct SyntheticNTFSImageBuilder {
         case .dualRSTR(let page0Clean, let page0LSN, let page1Clean, let page1LSN):
             return buildRSTRPage(isClean: page0Clean, currentLSN: page0LSN, usn: 0x0041)
                 + buildRSTRPage(isClean: page1Clean, currentLSN: page1LSN, usn: 0x0042)
+        case .versionedRSTR(let major, let minor, let isClean):
+            return buildRSTRPage(isClean: isClean, currentLSN: 900, majorVer: major, minorVer: minor, usn: 0x0042)
         }
     }
 
-    private func buildRSTRPage(isClean: Bool, currentLSN: UInt64, usn: UInt16) -> [UInt8] {
+    private func buildRSTRPage(
+        isClean: Bool,
+        currentLSN: UInt64,
+        majorVer: UInt16 = 0,
+        minorVer: UInt16 = 0,
+        usn: UInt16
+    ) -> [UInt8] {
         var page = [UInt8](repeating: 0, count: 4096)
         copy(Array("RSTR".utf8), into: &page, at: 0)
         let usaOffset: UInt16 = 0x1E
@@ -258,6 +267,8 @@ struct SyntheticNTFSImageBuilder {
         writeUInt32LE(&page, at: 0x14, value: 4096)
         let restartAreaOffset: UInt16 = 0x30
         writeUInt16LE(&page, at: 0x18, value: restartAreaOffset)
+        writeUInt16LE(&page, at: 0x1A, value: minorVer)
+        writeUInt16LE(&page, at: 0x1C, value: majorVer)
 
         let ra = Int(restartAreaOffset)
         writeUInt64LE(&page, at: ra + 0x00, value: currentLSN)

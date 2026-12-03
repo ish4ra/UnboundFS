@@ -196,13 +196,15 @@ public struct PhysicalMountCoordinator: Sendable {
     }
 
     /// Inspects the physical NTFS partition strictly read-only, and ONLY if
-    /// `verdict == .eligibleForReadWrite`, unmounts Apple's R/O mount and mounts
-    /// Read/Write via OpenMacFUSE + `ntfs-3g 2026.11.30`.
+    /// `verdict == .eligibleForReadWrite` (or `allowRecoverableV1Journal` is explicitly
+    /// confirmed and the sole finding is `.recoverableJournalV1`), unmounts Apple's R/O
+    /// mount and mounts Read/Write via OpenMacFUSE + `ntfs-3g 2026.11.30`.
     public func inspectAndRemountReadWrite(
         bsdName: String,
         volumeName: String,
         uid: UInt32,
-        gid: UInt32
+        gid: UInt32,
+        allowRecoverableV1Journal: Bool = false
     ) throws -> PhysicalRemountOutcome {
         guard Self.isValidExternalPartitionBSDName(bsdName) else {
             throw PhysicalMountCoordinatorError.invalidExternalPartitionName(bsdName)
@@ -210,8 +212,9 @@ public struct PhysicalMountCoordinator: Sendable {
         try verifyRequiredTools(requireNTFS3G: true)
 
         let safeVolName = Self.sanitizeVolumeDirectoryName(volumeName)
+        let action = allowRecoverableV1Journal ? "mount-rw-recover" : "mount-rw"
         let output = try runPrivilegedHelper(arguments: [
-            "mount-rw",
+            action,
             toolPaths.inspectBinaryPath,
             toolPaths.ntfs3gBinaryPath,
             bsdName,

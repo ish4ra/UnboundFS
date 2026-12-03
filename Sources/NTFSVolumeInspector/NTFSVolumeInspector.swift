@@ -186,19 +186,28 @@ public struct NTFSVolumeInspector: VolumeInspecting {
         }
 
         // 3. Inspect $LogFile (record 2) for unclean journal state.
-        let (journalState, journalDetail) = parser.inspectLogFileDetailed()
+        let logResult = parser.inspectLogFileDetailed()
+        let journalState = logResult.state
         switch journalState {
         case .clean, .uninitialized:
             break
         case .unclean:
-            let detailSuffix = journalDetail.map { " (\($0))" } ?? ""
-            reasons.append(SafetyReason(
-                code: .uncleanJournal,
-                summary: "NTFS $LogFile journal contains active or unclean restart state\(detailSuffix).",
-                remediation: "UnboundFS never auto-resets $LogFile. Safely eject or run chkdsk on Windows first."
-            ))
+            let detailSuffix = logResult.detail.map { " (\($0))" } ?? ""
+            if logResult.isRecoverableV1 {
+                reasons.append(SafetyReason(
+                    code: .recoverableJournalV1,
+                    summary: "Windows Quick-Removal left an unclosed NTFS v1.1 $LogFile journal\(detailSuffix).",
+                    remediation: "Safely eject the drive on Windows, or explicitly confirm journal recovery so ntfs-3g can recover the v1.1 journal before enabling writes."
+                ))
+            } else {
+                reasons.append(SafetyReason(
+                    code: .uncleanJournal,
+                    summary: "NTFS $LogFile journal contains active or cached Windows restart state\(detailSuffix).",
+                    remediation: "UnboundFS never resets Windows Fast Startup / v2.0 cached journals. Fully shut down or run chkdsk on Windows first."
+                ))
+            }
         case .unreadable:
-            let detailSuffix = journalDetail.map { " (\($0))" } ?? ""
+            let detailSuffix = logResult.detail.map { " (\($0))" } ?? ""
             reasons.append(SafetyReason(
                 code: .corruptedMetadata,
                 summary: "NTFS $LogFile (MFT record 2) could not be read or validated\(detailSuffix).",

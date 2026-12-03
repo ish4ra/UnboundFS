@@ -177,12 +177,20 @@ public enum DriveDiagnosticsPresenter {
                     detail: "Connect this drive to a Windows PC and run chkdsk before enabling write access."
                 )
             }
-            if report.reasons.contains(where: { $0.code == .uncleanJournal }) {
+            if report.isRecoverableV1JournalOnly {
+                return DriveDiagnosticsSummary(
+                    badge: .protectedReadOnly,
+                    badgeTitle: "Quick-Removal Journal",
+                    headline: "Unclosed Windows USB journal (v1.1) detected",
+                    detail: "No dirty flag or Fast Startup found. Safely eject on Windows, or click 'Recover & Enable R/W' to let ntfs-3g recover the v1.1 journal."
+                )
+            }
+            if report.reasons.contains(where: { $0.code == .uncleanJournal || $0.code == .recoverableJournalV1 }) {
                 return DriveDiagnosticsSummary(
                     badge: .protectedReadOnly,
                     badgeTitle: "Protected Read-Only",
                     headline: "NTFS journal ($LogFile) is not clean",
-                    detail: "UnboundFS never auto-resets $LogFile. Safely eject or repair the volume on Windows first."
+                    detail: "UnboundFS never auto-resets Windows Fast Startup / cached journals. Safely eject or repair the volume on Windows first."
                 )
             }
             let first = report.reasons.first

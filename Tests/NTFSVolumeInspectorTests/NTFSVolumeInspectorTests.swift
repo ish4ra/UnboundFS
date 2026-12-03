@@ -208,6 +208,45 @@ final class NTFSVolumeInspectorTests: XCTestCase {
         XCTAssertTrue(report.reasons.contains { $0.code == .uncleanJournal })
     }
 
+    func testWindowsQuickRemovalV11UncleanLogFileReportsRecoverableJournalV1() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.logFile = .versionedRSTR(major: 1, minor: 1, isClean: false)
+        let url = try writeTempImage(builder.build(), name: "quick-removal-v11.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .forcedReadOnly)
+        XCTAssertEqual(report.metadata?.journalState, .unclean)
+        XCTAssertTrue(report.isRecoverableV1JournalOnly)
+        XCTAssertEqual(report.reasons.map(\.code), [.recoverableJournalV1])
+    }
+
+    func testWindowsQuickRemovalV11CombinedWithDirtyFlagIsNotRecoverableOnly() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.volumeFlags = 0x0001
+        builder.logFile = .versionedRSTR(major: 1, minor: 1, isClean: false)
+        let url = try writeTempImage(builder.build(), name: "quick-removal-v11-dirty.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .forcedReadOnly)
+        XCTAssertFalse(report.isRecoverableV1JournalOnly)
+        XCTAssertTrue(report.reasons.contains { $0.code == .dirtyVolume })
+    }
+
+    func testWindowsCachedV20LogFileHardBlocksAsUncleanJournal() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.logFile = .versionedRSTR(major: 2, minor: 0, isClean: true)
+        let url = try writeTempImage(builder.build(), name: "cached-v20.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .forcedReadOnly)
+        XCTAssertEqual(report.metadata?.journalState, .unclean)
+        XCTAssertFalse(report.isRecoverableV1JournalOnly)
+        XCTAssertTrue(report.reasons.contains { $0.code == .uncleanJournal })
+    }
+
     // MARK: - Truncated, Corrupt, and Out-of-Bounds Robustness
 
     func testTruncatedBootSectorRefusesSafely() throws {
