@@ -14,11 +14,25 @@ private final class ClickableHUDPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private struct HUDContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 {
+            value = next
+        }
+    }
+}
+
 /// Floating dark-first Shear (Silver & Ember) HUD panel displayed neatly beneath the
 /// macOS menu bar when a new external NTFS drive is plugged in while UnboundFS runs
 /// in the background.
 @MainActor
 final class DrivePlugInPromptWindowController {
+    private static let panelWidth: CGFloat = 388
+    private static let minPanelHeight: CGFloat = 176
+    private static let maxPanelHeight: CGFloat = 440
+
     private var panel: NSPanel?
     private var currentDriveID: String?
     private var autoDismissTask: Task<Void, Never>?
@@ -45,22 +59,25 @@ final class DrivePlugInPromptWindowController {
             },
             onScheduleAutoDismiss: { [weak self] seconds in
                 self?.scheduleAutoDismiss(after: seconds, matchingDriveID: drive.id)
+            },
+            onContentHeightChange: { [weak self] measuredHeight in
+                self?.resizeTopRight(toHeight: measuredHeight)
             }
         )
 
         if let existing = panel {
             let hosting = NSHostingView(rootView: rootView)
-            hosting.sizingOptions = [.intrinsicContentSize]
+            hosting.sizingOptions = []
             existing.contentView = hosting
-            positionTopRight(existing)
+            positionTopRight(existing, preferredHeight: nil)
             existing.orderFrontRegardless()
             return
         }
 
         let hosting = NSHostingView(rootView: rootView)
-        hosting.sizingOptions = [.intrinsicContentSize]
+        hosting.sizingOptions = []
         let newPanel = ClickableHUDPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 372, height: 210),
+            contentRect: NSRect(x: 0, y: 0, width: Self.panelWidth, height: 224),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -76,7 +93,7 @@ final class DrivePlugInPromptWindowController {
         newPanel.becomesKeyOnlyIfNeeded = true
         newPanel.contentView = hosting
 
-        positionTopRight(newPanel)
+        positionTopRight(newPanel, preferredHeight: nil)
         newPanel.orderFrontRegardless()
         self.panel = newPanel
     }
@@ -102,18 +119,38 @@ final class DrivePlugInPromptWindowController {
         }
     }
 
-    private func positionTopRight(_ window: NSWindow) {
-        let fitting = window.contentView?.fittingSize ?? NSSize(width: 372, height: 210)
-        let size = NSSize(width: 372, height: max(172, fitting.height))
-        window.setContentSize(size)
+    private func resizeTopRight(toHeight measuredHeight: CGFloat) {
+        guard let panel, measuredHeight > 1 else { return }
+        positionTopRight(panel, preferredHeight: measuredHeight)
+    }
+
+    private func positionTopRight(_ window: NSWindow, preferredHeight: CGFloat?) {
+        let rawHeight: CGFloat
+        if let preferredHeight, preferredHeight > 1 {
+            rawHeight = ceil(preferredHeight)
+        } else {
+            let fitting = window.contentView?.fittingSize ?? NSSize(width: Self.panelWidth, height: 224)
+            rawHeight = ceil(fitting.height)
+        }
+
+        let targetSize = NSSize(
+            width: Self.panelWidth,
+            height: min(Self.maxPanelHeight, max(Self.minPanelHeight, rawHeight))
+        )
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let visible = screen.visibleFrame
-            let origin = NSPoint(
-                x: visible.maxX - size.width - 16,
-                y: visible.maxY - size.height - 14
+            let frame = NSRect(
+                x: visible.maxX - targetSize.width - 16,
+                y: visible.maxY - targetSize.height - 14,
+                width: targetSize.width,
+                height: targetSize.height
             )
-            window.setFrameOrigin(origin)
+            if abs(window.frame.height - frame.height) > 0.5 || abs(window.frame.origin.y - frame.origin.y) > 0.5 {
+                window.setFrame(frame, display: true, animate: false)
+            }
+        } else {
+            window.setContentSize(targetSize)
         }
     }
 }
@@ -124,6 +161,7 @@ private struct DrivePlugInPromptView: View {
     let startedAsAutoMount: Bool
     let onDismiss: () -> Void
     let onScheduleAutoDismiss: (Double) -> Void
+    let onContentHeightChange: (CGFloat) -> Void
 
     @State private var hasAttemptedEnable: Bool
     @State private var rememberForAutoMount: Bool = true
@@ -134,13 +172,15 @@ private struct DrivePlugInPromptView: View {
         viewModel: UnboundFSAppViewModel,
         startedAsAutoMount: Bool,
         onDismiss: @escaping () -> Void,
-        onScheduleAutoDismiss: @escaping (Double) -> Void
+        onScheduleAutoDismiss: @escaping (Double) -> Void,
+        onContentHeightChange: @escaping (CGFloat) -> Void
     ) {
         self.initialDrive = drive
         self.viewModel = viewModel
         self.startedAsAutoMount = startedAsAutoMount
         self.onDismiss = onDismiss
         self.onScheduleAutoDismiss = onScheduleAutoDismiss
+        self.onContentHeightChange = onContentHeightChange
         self._hasAttemptedEnable = State(initialValue: startedAsAutoMount)
     }
 
@@ -197,9 +237,11 @@ private struct DrivePlugInPromptView: View {
                     Text(headerSubtitle)
                         .font(.system(size: 10.2))
                         .foregroundStyle(ShearTheme.steel)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.88)
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
 
                 Button(action: dismissCleanly) {
                     Image(systemName: "xmark")
@@ -221,14 +263,18 @@ private struct DrivePlugInPromptView: View {
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.paper)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     Text(deviceMetaLine)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(managedRW != nil ? ShearTheme.reversedEmber : ShearTheme.steel)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
-                Spacer()
+                Spacer(minLength: 6)
                 Text(managedRW != nil ? "Read/Write Active" : "Read-Only")
                     .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(
@@ -249,13 +295,23 @@ private struct DrivePlugInPromptView: View {
             contentBody
         }
         .padding(14)
-        .frame(width: 372)
+        .frame(width: 388)
+        .fixedSize(horizontal: false, vertical: true)
         .background(ShearTheme.ink)
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .stroke(ShearTheme.ember.opacity(0.42), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .preference(key: HUDContentHeightKey.self, value: proxy.size.height)
+            }
+        )
+        .onPreferenceChange(HUDContentHeightKey.self) { height in
+            onContentHeightChange(height)
+        }
         .preferredColorScheme(.dark)
         .onChange(of: managedRW != nil) { _, isMountedRW in
             if isMountedRW && startedAsAutoMount && !didScheduleSuccessAutoDismiss {
@@ -293,8 +349,11 @@ private struct DrivePlugInPromptView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.4, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.88)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 7)
+                .padding(.horizontal, 8)
                 .background(ShearTheme.graphite)
                 .foregroundStyle(ShearTheme.paper)
                 .overlay(
@@ -317,8 +376,11 @@ private struct DrivePlugInPromptView: View {
                 }
             }
             .font(.system(size: 11.4, weight: .semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.88)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 7)
+            .padding(.horizontal, 8)
             .background(ShearTheme.ember)
             .foregroundStyle(ShearTheme.ink)
             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
@@ -340,7 +402,7 @@ private struct DrivePlugInPromptView: View {
     @ViewBuilder
     private var contentBody: some View {
         if let managed = managedRW {
-            Text("Mounted Read/Write at \(managed.mountPoint). Always use Safe Eject from the menu bar before unplugging.")
+            Text("Mounted Read/Write at \(managed.mountPoint). Always use Eject or Disable R/W from the menu bar before unplugging.")
                 .font(.system(size: 10.8))
                 .foregroundStyle(ShearTheme.silver)
                 .fixedSize(horizontal: false, vertical: true)
@@ -401,10 +463,14 @@ private struct DrivePlugInPromptView: View {
                 }
             }
         } else if hasAttemptedEnable, let error = viewModel.errorBanner {
-            Text(error)
-                .font(.system(size: 10.8))
-                .foregroundStyle(ShearTheme.reversedEmber)
-                .fixedSize(horizontal: false, vertical: true)
+            ScrollView(.vertical, showsIndicators: true) {
+                Text(error)
+                    .font(.system(size: 10.8))
+                    .foregroundStyle(ShearTheme.reversedEmber)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxHeight: 110)
 
             HStack(spacing: 8) {
                 secondaryButton("Keep Read-Only") {

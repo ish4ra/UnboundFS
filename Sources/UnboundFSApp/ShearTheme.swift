@@ -33,8 +33,10 @@ enum ShearTheme {
 /// so active switches glow Ember (`#FF5A2C`) instead of macOS System Blue.
 struct ShearEmberToggleStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .center, spacing: 10) {
             configuration.label
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             Button {
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.82)) {
@@ -66,8 +68,10 @@ struct ShearEmberToggleStyle: ToggleStyle {
                         .padding(2)
                         .shadow(color: Color.black.opacity(0.28), radius: 1.5, y: 1)
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .fixedSize()
             .accessibilityAddTraits(.isButton)
         }
     }
