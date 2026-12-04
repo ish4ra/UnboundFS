@@ -18,15 +18,18 @@ struct SettingsAndDiagnosticsView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
                 Spacer()
-                Button("Back") {
+                Button {
                     onClose()
+                } label: {
+                    Text("Back")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .buttonStyle(.plain)
             }
 
@@ -54,6 +57,8 @@ struct SettingsAndDiagnosticsView: View {
                 Spacer()
                 Text("v\(InAppUpdater.currentAppVersionString)")
                     .font(.system(size: 10.2, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(ShearTheme.silver)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -96,6 +101,7 @@ struct SettingsAndDiagnosticsView: View {
                     }
                     Text(isCheckingUpdates ? "Checking GitHub Releases…" : "Check for Updates Now")
                         .font(.system(size: 11.5, weight: .medium))
+                        .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 6)
@@ -106,6 +112,7 @@ struct SettingsAndDiagnosticsView: View {
                         .stroke(Color.white.opacity(0.10), lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(isUpdateBusy)
@@ -143,6 +150,7 @@ struct SettingsAndDiagnosticsView: View {
                             radius: 3,
                             y: 1
                         )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(isUpdateBusy)
@@ -167,6 +175,7 @@ struct SettingsAndDiagnosticsView: View {
             Text("Contacting GitHub Releases (\(viewModel.updateChannel.displayName))…")
                 .font(.system(size: 10.5))
                 .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
 
         case .upToDate:
             HStack(spacing: 5) {
@@ -176,6 +185,7 @@ struct SettingsAndDiagnosticsView: View {
                 Text("You are on the latest \(viewModel.updateChannel.displayName) build.")
                     .font(.system(size: 10.8, weight: .medium))
                     .foregroundStyle(ShearTheme.reversedEmber)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
         case .updateAvailable(let update):
@@ -184,10 +194,12 @@ struct SettingsAndDiagnosticsView: View {
                     Text("Update available: \(update.tagName)")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.reversedEmber)
-                    Spacer()
+                        .lineLimit(1)
+                    Spacer(minLength: 6)
                     Text(DriveDiagnosticsPresenter.formatByteCount(update.dmgSizeBytes))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(ShearTheme.steel)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 if !update.releaseNotes.isEmpty {
@@ -195,12 +207,14 @@ struct SettingsAndDiagnosticsView: View {
                         .font(.system(size: 10.5))
                         .foregroundStyle(ShearTheme.silver)
                         .lineLimit(4)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if !viewModel.managedReadWriteMounts.isEmpty {
-                    Text("Eject or switch active Read/Write drives to Read-Only before installing.")
+                    Text("Eject or disable R/W on active drives before installing.")
                         .font(.system(size: 10.5))
                         .foregroundStyle(ShearTheme.ember)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button {
@@ -208,11 +222,13 @@ struct SettingsAndDiagnosticsView: View {
                 } label: {
                     Label("Download, Verify SHA-256 & Install", systemImage: "arrow.down.to.line")
                         .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 6)
                         .background(ShearTheme.ember)
                         .foregroundStyle(ShearTheme.ink)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!viewModel.managedReadWriteMounts.isEmpty)
@@ -245,11 +261,13 @@ struct SettingsAndDiagnosticsView: View {
             Text(message)
                 .font(.system(size: 10.8))
                 .foregroundStyle(ShearTheme.statusGreen)
+                .fixedSize(horizontal: false, vertical: true)
 
         case .failed(let message):
             Text(message)
                 .font(.system(size: 10.8))
                 .foregroundStyle(ShearTheme.ember)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -314,31 +332,37 @@ struct SettingsAndDiagnosticsView: View {
                 Divider()
                     .overlay(ShearTheme.cardStroke)
 
-                HStack {
+                HStack(spacing: 8) {
                     Text("Remembered Auto-R/W Drives (\(viewModel.autoMountStore.count))")
                         .font(.system(size: 10.8))
                         .foregroundStyle(ShearTheme.silver)
-                    Spacer()
-                    Button("Clear") {
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 6)
+                    Button {
                         viewModel.clearAllRememberedAutoMountDrives()
+                    } label: {
+                        Text("Clear")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .contentShape(Rectangle())
                     }
-                    .font(.system(size: 10.5, weight: .medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(ShearTheme.graphite)
-                    .foregroundStyle(ShearTheme.paper)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .buttonStyle(.plain)
+                    .fixedSize()
                 }
             }
 
             Text("Uses native macOS Login Items (SMAppService). No background helper daemon required.")
                 .font(.system(size: 10.2))
                 .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -390,11 +414,13 @@ struct SettingsAndDiagnosticsView: View {
                     } label: {
                         Label("Enable Passwordless Mode (1-Time)", systemImage: "bolt.shield.fill")
                             .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(ShearTheme.ember)
                             .foregroundStyle(ShearTheme.ink)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!viewModel.isPrivilegedHelperAvailable)
@@ -406,28 +432,35 @@ struct SettingsAndDiagnosticsView: View {
                         } label: {
                             Label("Refresh Helper", systemImage: "arrow.clockwise")
                                 .font(.system(size: 11.2, weight: .semibold))
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                                 .background(ShearTheme.ember)
                                 .foregroundStyle(ShearTheme.ink)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
-                        Button("Remove") {
+                        Button {
                             viewModel.disablePasswordlessMode()
+                        } label: {
+                            Text("Remove")
+                                .font(.system(size: 11.2, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(ShearTheme.graphite)
+                                .foregroundStyle(ShearTheme.paper)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 11.2, weight: .medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.graphite)
-                        .foregroundStyle(ShearTheme.paper)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .buttonStyle(.plain)
+                        .fixedSize()
                     }
 
                 case .installedAndCurrent:
@@ -436,6 +469,7 @@ struct SettingsAndDiagnosticsView: View {
                     } label: {
                         Label("Remove Passwordless Mode", systemImage: "trash")
                             .font(.system(size: 11.2, weight: .medium))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(ShearTheme.graphite)
@@ -445,6 +479,7 @@ struct SettingsAndDiagnosticsView: View {
                                     .stroke(Color.white.opacity(0.10), lineWidth: 1)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -481,6 +516,8 @@ struct SettingsAndDiagnosticsView: View {
 
         return Text(label)
             .font(.system(size: 10, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(fg)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -495,9 +532,9 @@ struct SettingsAndDiagnosticsView: View {
     private var passwordlessDescription: String {
         switch viewModel.passwordlessStatus {
         case .installedAndCurrent:
-            return "Root-locked helper is active in /usr/local/libexec/unboundfs. Enabling Read/Write, switching to Read-Only, and Safe Eject require zero password prompts."
+            return "Root-locked helper is active in /usr/local/libexec/unboundfs. Enabling Read/Write, Disable R/W, and Safe Eject require zero password prompts."
         case .outdated:
-            return "UnboundFS was updated. Refresh the root-locked helper once to keep zero-password mounting active."
+            return "The root-locked mount helper has a new update. Refresh it once to keep zero-password mounting active."
         case .notInstalled:
             return "Enter your Mac password once to install a root-locked helper (/usr/local/libexec/unboundfs + visudo-checked sudoers rule). No background daemon; removable anytime."
         }
@@ -529,6 +566,7 @@ struct SettingsAndDiagnosticsView: View {
                 Text("Leaf SHA-1: \(sha1.prefix(16))…")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(ShearTheme.silver)
+                    .lineLimit(1)
             }
 
             if viewModel.isUpdatingPersistentSigning {
@@ -549,11 +587,13 @@ struct SettingsAndDiagnosticsView: View {
                     } label: {
                         Label("Lock App Identity & Relaunch (1-Time)", systemImage: "signature")
                             .font(.system(size: 11.3, weight: .semibold))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(ShearTheme.ember)
                             .foregroundStyle(ShearTheme.ink)
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!viewModel.managedReadWriteMounts.isEmpty)
@@ -565,29 +605,36 @@ struct SettingsAndDiagnosticsView: View {
                         } label: {
                             Label("Apply Identity & Relaunch", systemImage: "signature")
                                 .font(.system(size: 11.2, weight: .semibold))
+                                .lineLimit(1)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 6)
                                 .background(ShearTheme.ember)
                                 .foregroundStyle(ShearTheme.ink)
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!viewModel.managedReadWriteMounts.isEmpty)
 
-                        Button("Remove") {
+                        Button {
                             viewModel.removePersistentSigningIdentity()
+                        } label: {
+                            Text("Remove")
+                                .font(.system(size: 11.2, weight: .medium))
+                                .lineLimit(1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(ShearTheme.graphite)
+                                .foregroundStyle(ShearTheme.paper)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 11.2, weight: .medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.graphite)
-                        .foregroundStyle(ShearTheme.paper)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                         .buttonStyle(.plain)
+                        .fixedSize()
                     }
 
                 case .active:
@@ -596,6 +643,7 @@ struct SettingsAndDiagnosticsView: View {
                     } label: {
                         Label("Remove Local Signing Identity", systemImage: "trash")
                             .font(.system(size: 11.2, weight: .medium))
+                            .lineLimit(1)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)
                             .background(ShearTheme.graphite)
@@ -605,6 +653,7 @@ struct SettingsAndDiagnosticsView: View {
                                     .stroke(Color.white.opacity(0.10), lineWidth: 1)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -641,6 +690,8 @@ struct SettingsAndDiagnosticsView: View {
 
         return Text(label)
             .font(.system(size: 10, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundStyle(fg)
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
@@ -679,6 +730,8 @@ struct SettingsAndDiagnosticsView: View {
                 Spacer()
                 Text("\(viewModel.diagnosticEventCount) events")
                     .font(.system(size: 10.2, weight: .medium, design: .monospaced))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(ShearTheme.silver)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
@@ -700,6 +753,7 @@ struct SettingsAndDiagnosticsView: View {
             } label: {
                 Label("Copy Diagnostics Log", systemImage: "doc.on.doc")
                     .font(.system(size: 11.5, weight: .medium))
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
                     .background(ShearTheme.graphite)
@@ -709,6 +763,7 @@ struct SettingsAndDiagnosticsView: View {
                             .stroke(Color.white.opacity(0.10), lineWidth: 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -756,6 +811,7 @@ struct SettingsAndDiagnosticsView: View {
                 .font(.system(size: 10.3))
                 .foregroundStyle(ShearTheme.silver)
                 .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(8)
         .background(ShearTheme.ember.opacity(0.10))

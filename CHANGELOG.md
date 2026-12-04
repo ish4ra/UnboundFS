@@ -2,6 +2,19 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.8] — Full-App UI Layout Overhaul & Zero-Password Resource Busy Fix
+
+### Fixed
+- **Floating Plug-In HUD Dynamic Sizing:** Added live SwiftUI content-height measurement (`HUDContentHeightKey`) so the floating `NSPanel` dynamically resizes anchored to the top-right below the menu bar whenever errors, status text, or journal recovery cards appear — eliminating top/bottom clipping, with long error details bounded in a scrollable box.
+- **Menu Bar Popover Clipping & Squished Cards:** Moved all Drives-tab banners and confirmation cards inside a single unified `ScrollView` with adaptive explicit height (`420pt` width) so macOS `MenuBarExtra(.window)` never squishes drive cards into a tiny sliver when banners appear.
+- **App-Wide Text Wrapping, Badge Sizing & Button Hit Areas:** Added `.fixedSize(horizontal: false, vertical: true)` across all multi-line text inside `ScrollView`, `.fixedSize(horizontal: true, vertical: false)` on every status pill, full-area `.contentShape(Rectangle())` inside every `Button` label, and label wrapping inside `ShearEmberToggleStyle`.
+- **`Resource busy` Auto-Mount Race (Zero Helper Refresh Required):** Seeded live OpenMacFUSE mounts synchronously on launch before DiskArbitration fires, adopted already-live mounts instead of double-mounting, added a 450 ms settle window + 1-time automatic `Resource busy` retry, and formatted user-friendly error messages while keeping Passwordless Helper schema unchanged at `v3` (zero password prompt on update).
+
+### Improved
+- Documented in Setup Guide why Finder shows `127.0.0.1` under Locations while OpenMacFUSE R/W is mounted (macOS's automatic sidebar entry for active local NFSv4.0 mounts) and how to hide it anytime in Finder Sidebar settings.
+
+---
+
 ## [0.2.0-beta.7] — Dead Loopback NFS Orphan Auto-Cleanup & UI Polish
 
 ### Added

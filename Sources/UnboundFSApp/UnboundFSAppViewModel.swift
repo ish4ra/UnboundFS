@@ -117,6 +117,15 @@ final class UnboundFSAppViewModel: ObservableObject {
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
         log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess), rememberedDrives=\(self.autoMountStore.count))")
+        let initialLiveMounts = ActiveOpenMacFUSEMountDetector.detectLiveMounts()
+        for active in initialLiveMounts {
+            self.managedReadWriteMounts[active.bsdName] = ManagedReadWriteMount(
+                bsdName: active.bsdName,
+                mountPoint: active.mountPoint,
+                safetyReport: nil
+            )
+            self.promptTracker.markPrompted(active.bsdName)
+        }
         installSleepWakeObservers()
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
@@ -494,7 +503,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     private func performRemountReadWrite(
         _ drive: DetectedDrive,
         allowRecoverableV1Journal: Bool,
-        rememberForAutoMount: Bool
+        rememberForAutoMount: Bool,
+        initialSettleDelayMs: UInt64 = 0
     ) {
         pendingReadWriteConfirmationDrive = nil
         pendingJournalRecoveryDrive = nil
@@ -511,20 +521,73 @@ final class UnboundFSAppViewModel: ObservableObject {
         statusBanner = allowRecoverableV1Journal
             ? "Recovering v1.1 journal and mounting \(drive.volumeName) Read/Write…"
             : "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
-        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName), recoverV1=\(allowRecoverableV1Journal), remember=\(rememberForAutoMount))")
+        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName), recoverV1=\(allowRecoverableV1Journal), remember=\(rememberForAutoMount), settleMs=\(initialSettleDelayMs))")
 
         let uid = getuid()
         let gid = getgid()
 
         Task.detached(priority: .userInitiated) {
-            do {
-                let outcome = try coordinator.inspectAndRemountReadWrite(
+            if initialSettleDelayMs > 0 {
+                try? await Task.sleep(nanoseconds: initialSettleDelayMs * 1_000_000)
+            }
+
+            // If OpenMacFUSE already mounted this exact partition R/W, adopt it cleanly
+            // instead of launching a second ntfs-3g process and hitting Resource busy.
+            if let existing = ActiveOpenMacFUSEMountDetector.detectLiveMounts().first(where: { $0.bsdName == drive.id }) {
+                await MainActor.run {
+                    self.managedReadWriteMounts[drive.id] = ManagedReadWriteMount(
+                        bsdName: drive.id,
+                        mountPoint: existing.mountPoint,
+                        safetyReport: self.inspectedReportsByBSD[drive.id]
+                    )
+                    self.log("mount-rw", "Adopted already-live OpenMacFUSE R/W mount for /dev/\(drive.id) at \(existing.mountPoint)")
+                    self.statusBanner = "\(drive.volumeName) is already mounted Read/Write at \(existing.mountPoint)."
+                    self.errorBanner = nil
+                    self.busyDriveID = nil
+                }
+                return
+            }
+
+            func runMountAttempt() throws -> PhysicalRemountOutcome {
+                try coordinator.inspectAndRemountReadWrite(
                     bsdName: drive.id,
                     volumeName: drive.volumeName,
                     uid: uid,
                     gid: gid,
                     allowRecoverableV1Journal: allowRecoverableV1Journal
                 )
+            }
+
+            do {
+                let outcome: PhysicalRemountOutcome
+                do {
+                    outcome = try runMountAttempt()
+                } catch {
+                    let rawMessage = "\(error)"
+                    if rawMessage.localizedCaseInsensitiveContains("Resource busy") {
+                        // Re-check whether an active OpenMacFUSE mount already holds the partition,
+                        // otherwise pause briefly for DiskArbitration/Spotlight to release and retry once.
+                        if let existing = ActiveOpenMacFUSEMountDetector.detectLiveMounts().first(where: { $0.bsdName == drive.id }) {
+                            await MainActor.run {
+                                self.managedReadWriteMounts[drive.id] = ManagedReadWriteMount(
+                                    bsdName: drive.id,
+                                    mountPoint: existing.mountPoint,
+                                    safetyReport: self.inspectedReportsByBSD[drive.id]
+                                )
+                                self.log("mount-rw", "Adopted live OpenMacFUSE mount after EBUSY check for /dev/\(drive.id) at \(existing.mountPoint)")
+                                self.statusBanner = "\(drive.volumeName) is mounted Read/Write at \(existing.mountPoint)."
+                                self.errorBanner = nil
+                                self.busyDriveID = nil
+                            }
+                            return
+                        }
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        outcome = try runMountAttempt()
+                    } else {
+                        throw error
+                    }
+                }
+
                 await MainActor.run {
                     switch outcome {
                     case .mountedReadWrite(let mountPoint, let report):
@@ -544,7 +607,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                             self.persistAutoMountStore()
                         }
                         self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint) (recoverV1=\(allowRecoverableV1Journal), remembered=\(rememberForAutoMount))")
-                        self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
+                        self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Eject or Disable R/W before unplugging."
                         self.errorBanner = nil
                         if self.openInFinderOnMount {
                             NSWorkspace.shared.open(URL(fileURLWithPath: mountPoint))
@@ -569,12 +632,20 @@ final class UnboundFSAppViewModel: ObservableObject {
             } catch {
                 await MainActor.run {
                     self.log("mount-rw", "Failed mounting /dev/\(drive.id) R/W: \(error)")
-                    self.errorBanner = "\(error)"
+                    self.errorBanner = Self.friendlyMountErrorMessage(for: error, volumeName: drive.volumeName)
                     self.statusBanner = nil
                     self.busyDriveID = nil
                 }
             }
         }
+    }
+
+    private static func friendlyMountErrorMessage(for error: Error, volumeName: String) -> String {
+        let raw = "\(error)"
+        if raw.localizedCaseInsensitiveContains("Resource busy") {
+            return "\(volumeName) is temporarily busy (another app, Finder, or an existing mount is using the drive). Close open files on the drive and click Try Again."
+        }
+        return raw
     }
 
     func switchToReadOnly(_ drive: DetectedDrive) {
@@ -1011,6 +1082,18 @@ final class UnboundFSAppViewModel: ObservableObject {
         if let drive = newlyConnected,
            isPrivilegedHelperAvailable,
            busyDriveID == nil {
+            if let existing = ActiveOpenMacFUSEMountDetector.detectLiveMounts().first(where: { $0.bsdName == drive.id }) {
+                managedReadWriteMounts[drive.id] = ManagedReadWriteMount(
+                    bsdName: drive.id,
+                    mountPoint: existing.mountPoint,
+                    safetyReport: inspectedReportsByBSD[drive.id]
+                )
+                promptTracker.markPrompted(drive.id)
+                mergeManagedMountsIntoDriveList()
+                log("auto-mount", "Adopted already-active OpenMacFUSE mount for /dev/\(drive.id) at \(existing.mountPoint) instead of prompting")
+                return
+            }
+
             if let rememberedRule = autoMountStore.rule(for: drive),
                passwordlessStatus == .installedAndCurrent {
                 // Remembered drives auto-enable R/W seamlessly (including Windows Quick-Removal v1.1
@@ -1022,7 +1105,8 @@ final class UnboundFSAppViewModel: ObservableObject {
                 performRemountReadWrite(
                     drive,
                     allowRecoverableV1Journal: autoRecoverV1,
-                    rememberForAutoMount: true
+                    rememberForAutoMount: true,
+                    initialSettleDelayMs: 450
                 )
             } else if promptOnDriveConnect {
                 log("ui", "New external NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — showing plug-in R/W prompt")

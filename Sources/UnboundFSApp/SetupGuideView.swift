@@ -16,22 +16,25 @@ struct SetupGuideView: View {
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
                 Spacer()
-                Button("Back") {
+                Button {
                     onClose()
+                } label: {
+                    Text("Back")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                 .buttonStyle(.plain)
             }
 
             guideCard(
                 icon: "checkmark.shield.fill",
                 title: "1. No Kext · No SIP Disable",
-                body: "UnboundFS runs entirely in user space using OpenMacFUSE (in-process localhost NFSv4.0) + ntfs-3g 2026.11.30. You never need to disable System Integrity Protection or enable Reduced Security."
+                body: "UnboundFS runs entirely in user space using OpenMacFUSE (in-process localhost NFSv4.0 on 127.0.0.1) + ntfs-3g 2026.11.30. You never need to disable System Integrity Protection or enable Reduced Security. While an R/W drive is mounted, macOS Finder may show \"127.0.0.1\" under Locations — it disappears automatically on Eject/Disable R/W (or you can hide it anytime via Finder → Settings → Sidebar → uncheck Connected servers)."
             )
 
             VStack(alignment: .leading, spacing: 6) {
@@ -42,8 +45,9 @@ struct SetupGuideView: View {
                     Text("2. One-Time macOS Permissions")
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.paper)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text("Because UnboundFS is distributed free without a paid Apple Developer membership, macOS Sequoia requires:\n• Gatekeeper: System Settings → Privacy & Security → Open Anyway (first launch).\n• Full Disk Access: System Settings → Privacy & Security → Full Disk Access → enable UnboundFS, then quit & reopen (required by macOS to read /dev/rdisk* raw NTFS partitions).\n• Admin password + \"network volumes\" prompt once when enabling Read/Write.")
+                Text("Because UnboundFS is distributed free without a paid Apple Developer membership, macOS Sequoia requires:\n• Gatekeeper: System Settings → Privacy & Security → Open Anyway (first launch).\n• Full Disk Access: System Settings → Privacy & Security → Full Disk Access → enable UnboundFS, then quit & reopen (required by macOS to read /dev/rdisk* raw NTFS partitions).\n• Optional 1-Time Persistent App Identity + Passwordless Mode in Settings keep permissions and zero-password mounts active automatically.")
                     .font(.system(size: 10.8))
                     .foregroundStyle(ShearTheme.steel)
                     .fixedSize(horizontal: false, vertical: true)
@@ -55,11 +59,12 @@ struct SetupGuideView: View {
                 } label: {
                     Label("Open Full Disk Access Settings", systemImage: "gearshape")
                         .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(ShearTheme.ember)
                         .foregroundStyle(ShearTheme.ink)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -75,7 +80,7 @@ struct SetupGuideView: View {
             guideCard(
                 icon: "externaldrive.badge.exclamationmark",
                 title: "3. Data Safety Policy",
-                body: "Drives always default to Read-Only. Before enabling Read/Write, UnboundFS inspects the raw partition read-only and blocks writes if Windows Fast Startup (hiberfil.sys), a dirty $Volume flag, an unclean $LogFile journal, or BitLocker is detected. Always click Safe Eject before unplugging."
+                body: "Drives always default to Read-Only. Before enabling Read/Write, UnboundFS inspects the raw partition read-only and blocks writes if Windows Fast Startup (hiberfil.sys), a dirty $Volume flag, an unclean $LogFile journal, or BitLocker is detected. Always click Eject or Disable R/W before unplugging."
             )
 
             guideCard(
@@ -95,6 +100,7 @@ struct SetupGuideView: View {
                 Text(title)
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text(body)
                 .font(.system(size: 10.8))
