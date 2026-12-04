@@ -145,6 +145,11 @@ jobs:
           test ! -e /usr/local/libexec/unboundfs
           sudo test ! -e /etc/sudoers.d/unboundfs
 
+      - name: Verify persistent local code signing preserves Designated Requirement across updates on macOS 15
+        run: |
+          chmod +x scripts/test-macos-persistent-signing.sh
+          ./scripts/test-macos-persistent-signing.sh .build/UnboundFS.app
+
       - name: Build and verify standalone Universal macOS DMG installer (hdiutil verify + SHA-256)
         run: |
           chmod +x scripts/create-dmg.sh

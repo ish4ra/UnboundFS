@@ -21,7 +21,9 @@ struct DriveListPopoverView: View {
             headerView
 
             if activeTab == .drives {
-                if !viewModel.hasFullDiskAccess && !viewModel.dismissedSetupBanner && !viewModel.needsFullDiskAccessPrompt {
+                if !viewModel.persistentSigningStatus.isActive && !viewModel.dismissedPersistentSigningBanner {
+                    persistentSigningBannerCard
+                } else if !viewModel.hasFullDiskAccess && !viewModel.dismissedSetupBanner && !viewModel.needsFullDiskAccessPrompt {
                     firstRunFullDiskAccessCard
                 } else if viewModel.isPrivilegedHelperAvailable &&
                             viewModel.passwordlessStatus != .installedAndCurrent &&
@@ -107,6 +109,7 @@ struct DriveListPopoverView: View {
         .onAppear {
             viewModel.refreshFullDiskAccessStatus()
             viewModel.refreshPasswordlessStatus()
+            viewModel.refreshPersistentSigningStatus()
         }
     }
 
@@ -183,6 +186,76 @@ struct DriveListPopoverView: View {
     }
 
     // MARK: - First-Run Setup & Inline Update Banners
+
+    private var persistentSigningBannerCard: some View {
+        let needsApply: Bool = {
+            if case .identityExistsNeedsResign = viewModel.persistentSigningStatus { return true }
+            return false
+        }()
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "checkmark.seal.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ShearTheme.ember)
+                Text("Keep Full Disk Access Across Updates")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Spacer()
+                Button {
+                    viewModel.dismissPersistentSigningBannerAction()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Text(
+                needsApply
+                    ? "Your local signing identity exists, but this build is ad-hoc signed. Apply it once so Full Disk Access stays active."
+                    : "Lock UnboundFS to a local signing identity once (no password needed) so future in-app updates never reset macOS Full Disk Access."
+            )
+            .font(.system(size: 10.6))
+            .foregroundStyle(ShearTheme.silver)
+            .fixedSize(horizontal: false, vertical: true)
+
+            Button {
+                viewModel.enablePersistentSigningAndRelaunch()
+            } label: {
+                HStack(spacing: 6) {
+                    if viewModel.isUpdatingPersistentSigning {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.7)
+                    } else {
+                        Image(systemName: "signature")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    Text(
+                        viewModel.isUpdatingPersistentSigning
+                            ? "Signing & relaunching…"
+                            : (needsApply ? "Apply Identity & Relaunch" : "Lock App Identity & Relaunch (1-Time)")
+                    )
+                    .font(.system(size: 11, weight: .semibold))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 5)
+                .background(ShearTheme.ember)
+                .foregroundStyle(ShearTheme.ink)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .disabled(viewModel.isUpdatingPersistentSigning || !viewModel.managedReadWriteMounts.isEmpty)
+        }
+        .padding(10)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.45), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
 
     private var firstRunFullDiskAccessCard: some View {
         VStack(alignment: .leading, spacing: 7) {

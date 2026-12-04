@@ -25,6 +25,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMount"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
+        static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
@@ -39,6 +40,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var promptOnDriveConnect: Bool
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
+    @Published private(set) var persistentSigningStatus: PersistentSigningStatus = .adHoc
+    @Published private(set) var isUpdatingPersistentSigning: Bool = false
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
@@ -48,6 +51,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var hasFullDiskAccess: Bool = true
     @Published var dismissedSetupBanner: Bool = false
     @Published var dismissedPasswordlessBanner: Bool = false
+    @Published var dismissedPersistentSigningBanner: Bool = false
     @Published var statusBanner: String?
     @Published var errorBanner: String?
 
@@ -55,6 +59,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let inspector: any VolumeInspecting
     private let coordinator: PhysicalMountCoordinator?
     private let updater: InAppUpdater
+    private let codeSigner = PersistentCodeSigner()
     private let logger = DiagnosticsLogger(maxEntries: 500)
     private let plugInPromptController = DrivePlugInPromptWindowController()
     private var promptTracker = NewDrivePromptTracker()
@@ -100,6 +105,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
 
         self.dismissedPasswordlessBanner = defaults.bool(forKey: DefaultsKeys.dismissedPasswordlessBanner)
+        self.dismissedPersistentSigningBanner = defaults.bool(forKey: DefaultsKeys.dismissedPersistentSigningBanner)
 
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
@@ -109,6 +115,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
         refreshPasswordlessStatus()
+        refreshPersistentSigningStatus()
 
         if self.checkUpdatesOnLaunch {
             checkForUpdates(manual: false)
@@ -243,6 +250,81 @@ final class UnboundFSAppViewModel: ObservableObject {
                     self.log("passwordless", "Passwordless removal failed: \(error)")
                     self.errorBanner = "\(error)"
                     self.statusBanner = nil
+                }
+            }
+        }
+    }
+
+    func dismissPersistentSigningBannerAction() {
+        dismissedPersistentSigningBanner = true
+        UserDefaults.standard.set(true, forKey: DefaultsKeys.dismissedPersistentSigningBanner)
+    }
+
+    func refreshPersistentSigningStatus() {
+        let signer = codeSigner
+        let bundlePath = Bundle.main.bundlePath
+        Task.detached(priority: .utility) {
+            let status = signer.currentStatus(forAppAt: bundlePath)
+            await MainActor.run {
+                self.persistentSigningStatus = status
+            }
+        }
+    }
+
+    func enablePersistentSigningAndRelaunch() {
+        guard !isUpdatingPersistentSigning else { return }
+        guard managedReadWriteMounts.isEmpty else {
+            errorBanner = "Switch active Read/Write drives to Read-Only or Safe Eject them before applying Persistent App Identity (UnboundFS will relaunch)."
+            return
+        }
+
+        isUpdatingPersistentSigning = true
+        errorBanner = nil
+        statusBanner = "Creating local signing identity and re-signing UnboundFS.app…"
+        log("signing", "Applying persistent local code-signing identity to \(Bundle.main.bundlePath)")
+
+        let signer = codeSigner
+        Task.detached(priority: .userInitiated) {
+            do {
+                let sha1 = try signer.stageSignAndRelaunchCurrentApp()
+                await MainActor.run {
+                    self.log("signing", "Signed staged bundle with persistent leaf SHA-1 \(sha1.prefix(12))…; relaunching now")
+                    self.plugInPromptController.dismiss()
+                    self.monitor.stopMonitoring()
+                    NSApplication.shared.terminate(nil)
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUpdatingPersistentSigning = false
+                    self.log("signing", "Persistent signing failed: \(error)")
+                    self.errorBanner = "\(error)"
+                    self.statusBanner = nil
+                }
+            }
+        }
+    }
+
+    func removePersistentSigningIdentity() {
+        guard !isUpdatingPersistentSigning else { return }
+        isUpdatingPersistentSigning = true
+        errorBanner = nil
+        let signer = codeSigner
+        let bundlePath = Bundle.main.bundlePath
+        Task.detached(priority: .userInitiated) {
+            do {
+                try signer.removeLocalSigningIdentity()
+                let updated = signer.currentStatus(forAppAt: bundlePath)
+                await MainActor.run {
+                    self.persistentSigningStatus = updated
+                    self.isUpdatingPersistentSigning = false
+                    self.log("signing", "Removed local persistent signing keychain cleanly")
+                    self.statusBanner = "Removed local signing identity. Future updates will use standard ad-hoc signing."
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUpdatingPersistentSigning = false
+                    self.log("signing", "Failed removing local signing identity: \(error)")
+                    self.errorBanner = "\(error)"
                 }
             }
         }
