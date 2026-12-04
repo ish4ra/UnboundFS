@@ -2,6 +2,60 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.7] — Dead Loopback NFS Orphan Auto-Cleanup & UI Polish
+
+### Added
+- **Managed Mount Registry & Dead Loopback NFS Auto-Cleaner (`cleanup-orphans`):** Tracks UnboundFS mount points in `/var/tmp/unboundfs-managed-mounts.tab` and automatically reaps dead `127.0.0.1:/` loopback NFS stubs whose `ntfs-3g` server exited after an abrupt USB unplug — eliminating duplicate Finder volume entries under `127.0.0.1` and `/Volumes/<name>-2` leftovers.
+
+### Improved
+- Renamed the active drive card's `Read-Only` action button to **`Disable R/W`** for unmistakable clarity.
+- Shortened the active device subtitle to `/dev/<bsd> · NTFS · Read/Write` so it never truncates on the drive card.
+- Bumped Passwordless Helper schema version to `v3` to include `cleanup-orphans`.
+
+---
+
+## [0.2.0-beta.6]
+
+### Improved
+- **Auto-Open Finder Default OFF:** Enabling Read/Write no longer pops a Finder window over your workspace by default (still toggleable in **Settings → Startup & Behavior**, or click **Open in Finder** on the floating HUD).
+- **Resilient Remembered-Drive Matching:** Hardened `AutoMountDriveStore` with UUID + normalized volume-name & capacity fallback and deferral on transient unnamed Disk Arbitration events, plus automatic Windows Quick-Removal `v1.1` journal recovery for already-remembered drives.
+- **Stable Passwordless Helper Schema (`helper.version`):** Replaced per-build binary SHA-256 freshness checks with an explicit schema version so regular app updates never prompt for your Mac password again.
+- Guarded `safe-eject` in `unboundfs-privileged-mount.sh` when `/dev/<wholeDisk>` was already unplugged.
+
+---
+
+## [0.2.0-beta.5]
+
+### Added
+- **Remember This Drive → Zero-Click Auto-Enable R/W on Plug-In (`AutoMountDriveStore`):** Remembers drives by hardware Disk Arbitration Volume UUID across dynamic BSD changes (`disk4s1` → `disk5s1`). With Passwordless Mode enabled, plugging in a remembered drive runs strict read-only safety gates and enables Read/Write automatically with zero clicks and zero passwords.
+
+### Fixed
+- **Floating HUD Button Hit-Testing (`ClickableHUDPanel`):** Fixed borderless `NSPanel` button clicks (`Done`, `Open in Finder`, `Keep Read-Only`, `Enable Read/Write`) so every button responds on the first click even when Finder is frontmost.
+- **Ghost Drive Card Elimination:** Filtered `ActiveOpenMacFUSEMountDetector.detectLiveMounts()` and `reconcileDrives()` by live `/dev/<bsd>` existence and added `cleanup-stale` mount stub reclamation.
+
+---
+
+## [0.2.0-beta.4]
+
+### Added
+- **1-Time Persistent App Identity (`PersistentCodeSigner` + `PersistentSigningParser`):** Creates an isolated per-Mac local Code Signing keychain (`~/Library/Application Support/UnboundFS/signing/UnboundFS-Signing.keychain-db`, never modifying `login.keychain-db`) and pins `UnboundFS.app` to `identifier "io.github.ish4ra.UnboundFS" and certificate leaf = H"<sha1>"` (zero `cdhash`). `InAppUpdater` automatically re-signs every future update with that exact local identity so **macOS Full Disk Access survives updates permanently** — verified live on `macos-15` CI and M1 hardware.
+
+---
+
+## [0.2.0-beta.3]
+
+### Added
+- **Optional 1-Time Passwordless Mode (`unboundfs-passwordless-setup.sh`):** Installs root-owned (`root:wheel 0755`), tamper-proof helper copies under `/usr/local/libexec/unboundfs/` plus a strictly scoped, `visudo`-validated `/etc/sudoers.d/unboundfs` rule — eliminating repeated `osascript` password prompts on every mount, switch to Read-Only, or Safe Eject, with 1-click removal anytime and zero background daemons.
+
+---
+
+## [0.2.0-beta.2]
+
+### Added
+- **Automatic Floating Plug-In Read/Write HUD (`DrivePlugInPromptPanel` + `NewDrivePromptTracker`):** Displays a non-activating dark **Shear (Silver & Ember)** HUD beneath the menu bar whenever a new external NTFS drive is plugged in while UnboundFS runs in the background, with full support for in-panel Windows Quick-Removal `v1.1` recovery and a Settings toggle.
+
+---
+
 ## [0.2.0-beta.1] — Public Beta Milestone
 
 ### Added

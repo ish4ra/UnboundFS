@@ -136,11 +136,12 @@ jobs:
       - name: Verify root-locked passwordless helper install, sudo -n probe & clean uninstall on macOS 15
         run: |
           BUNDLE_BIN=".build/UnboundFS.app/Contents/Resources/bin"
-          sudo /bin/bash "$BUNDLE_BIN/unboundfs-passwordless-setup.sh" install "$BUNDLE_BIN" "$(whoami)" "v2"
-          test "$(cat /usr/local/libexec/unboundfs/helper.version)" = "v2"
+          sudo /bin/bash "$BUNDLE_BIN/unboundfs-passwordless-setup.sh" install "$BUNDLE_BIN" "$(whoami)" "v3"
+          test "$(cat /usr/local/libexec/unboundfs/helper.version)" = "v3"
           OUT="$(sudo -n /usr/local/libexec/unboundfs/unboundfs-privileged-mount.sh version)"
           echo "Passwordless probe output: $OUT"
           test "$OUT" = "UNBOUNDFS_HELPER_OK"
+          sudo -n /usr/local/libexec/unboundfs/unboundfs-privileged-mount.sh cleanup-orphans
           sudo /bin/bash "$BUNDLE_BIN/unboundfs-passwordless-setup.sh" uninstall
           test ! -e /usr/local/libexec/unboundfs
           sudo test ! -e /etc/sudoers.d/unboundfs

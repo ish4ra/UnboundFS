@@ -914,6 +914,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                         mountPoint: stale.mountPoint
                     )
                 }
+                coordinator.cleanupOrphanedMountsIfPasswordless()
             }
             await MainActor.run {
                 var mergedMounts = self.managedReadWriteMounts
