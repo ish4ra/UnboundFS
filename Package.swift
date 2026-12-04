@@ -58,6 +58,10 @@ var targets: [Target] = [
         dependencies: ["UnboundFSCore", "NTFSVolumeInspector", "OpenMacFUSEBackend"]
     ),
     .testTarget(
+        name: "UnboundFSCoreTests",
+        dependencies: ["UnboundFSCore"]
+    ),
+    .testTarget(
         name: "NTFSVolumeInspectorTests",
         dependencies: ["UnboundFSCore", "NTFSVolumeInspector"]
     ),

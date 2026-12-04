@@ -33,6 +33,7 @@ struct SettingsAndDiagnosticsView: View {
             updatesCard
             generalSettingsCard
             passwordlessModeCard
+            persistentSigningCard
             diagnosticsCard
         }
     }
@@ -473,6 +474,166 @@ struct SettingsAndDiagnosticsView: View {
             return "UnboundFS was updated. Refresh the root-locked helper once to keep zero-password mounting active."
         case .notInstalled:
             return "Enter your Mac password once to install a root-locked helper (/usr/local/libexec/unboundfs + visudo-checked sudoers rule). No background daemon; removable anytime."
+        }
+    }
+
+    // MARK: - Persistent App Identity (Keep Full Disk Access Across Updates)
+
+    private var persistentSigningCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: viewModel.persistentSigningStatus.isActive ? "checkmark.seal.fill" : "seal.fill")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("Persistent App Identity")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                }
+                Spacer()
+                persistentSigningBadge
+            }
+
+            Text(persistentSigningDescription)
+                .font(.system(size: 10.5))
+                .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let sha1 = viewModel.persistentSigningStatus.certificateSHA1 {
+                Text("Leaf SHA-1: \(sha1.prefix(16))…")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+
+            if viewModel.isUpdatingPersistentSigning {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.75)
+                    Text("Signing bundle & relaunching…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ShearTheme.silver)
+                }
+                .padding(.vertical, 2)
+            } else {
+                switch viewModel.persistentSigningStatus {
+                case .adHoc:
+                    Button {
+                        viewModel.enablePersistentSigningAndRelaunch()
+                    } label: {
+                        Label("Lock App Identity & Relaunch (1-Time)", systemImage: "signature")
+                            .font(.system(size: 11.3, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(ShearTheme.ember)
+                            .foregroundStyle(ShearTheme.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!viewModel.managedReadWriteMounts.isEmpty)
+
+                case .identityExistsNeedsResign:
+                    HStack(spacing: 7) {
+                        Button {
+                            viewModel.enablePersistentSigningAndRelaunch()
+                        } label: {
+                            Label("Apply Identity & Relaunch", systemImage: "signature")
+                                .font(.system(size: 11.2, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(ShearTheme.ember)
+                                .foregroundStyle(ShearTheme.ink)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!viewModel.managedReadWriteMounts.isEmpty)
+
+                        Button("Remove") {
+                            viewModel.removePersistentSigningIdentity()
+                        }
+                        .font(.system(size: 11.2, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .buttonStyle(.plain)
+                    }
+
+                case .active:
+                    Button {
+                        viewModel.removePersistentSigningIdentity()
+                    } label: {
+                        Label("Remove Local Signing Identity", systemImage: "trash")
+                            .font(.system(size: 11.2, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var persistentSigningBadge: some View {
+        let label: String
+        let fg: Color
+        let bg: Color
+        switch viewModel.persistentSigningStatus {
+        case .active:
+            label = "Active"
+            fg = ShearTheme.statusGreen
+            bg = ShearTheme.statusGreen.opacity(0.16)
+        case .identityExistsNeedsResign:
+            label = "Apply Needed"
+            fg = ShearTheme.reversedEmber
+            bg = ShearTheme.ember.opacity(0.18)
+        case .adHoc:
+            label = "Ad-Hoc"
+            fg = ShearTheme.steel
+            bg = ShearTheme.graphite
+        }
+
+        return Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(bg)
+            .overlay(
+                Capsule()
+                    .stroke(ShearTheme.cardStroke, lineWidth: 1)
+            )
+            .clipShape(Capsule())
+    }
+
+    private var persistentSigningDescription: String {
+        switch viewModel.persistentSigningStatus {
+        case .active:
+            return "App identity is pinned to your Mac's local signing certificate. Future in-app updates preserve Full Disk Access automatically."
+        case .identityExistsNeedsResign:
+            return "Your local signing certificate exists, but this build is still ad-hoc signed. Apply it once to keep Full Disk Access intact."
+        case .adHoc:
+            return "Ad-hoc builds change hash on every update, causing macOS to reset Full Disk Access. Lock a local signing identity once so updates keep your permission permanently."
         }
     }
 

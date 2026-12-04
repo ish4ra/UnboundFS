@@ -295,7 +295,7 @@ struct InAppUpdater: Sendable {
             throw InAppUpdaterError.signatureCheckFailed(verifySign.stderr)
         }
 
-        onProgress(UpdateProgress(fraction: 0.94, message: "Staging updated UnboundFS.app…"))
+        onProgress(UpdateProgress(fraction: 0.93, message: "Staging updated UnboundFS.app…"))
         let stagedNewApp = parentDir.appendingPathComponent(".UnboundFS-update-\(UUID().uuidString).app")
         let copyResult = try runTool("/usr/bin/ditto", args: [sourceApp.path, stagedNewApp.path])
         guard copyResult.exitCode == 0 else {
@@ -303,11 +303,27 @@ struct InAppUpdater: Sendable {
             throw InAppUpdaterError.copyStagingFailed(copyResult.stderr)
         }
 
+        // Remove any quarantine attributes on the staged app bundle.
+        _ = try? runTool("/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", stagedNewApp.path])
+
+        // If the user has enabled Persistent App Identity, re-sign the newly verified update with
+        // their local certificate so macOS TCC preserves Full Disk Access across this update!
+        let signer = PersistentCodeSigner()
+        if let persistentSHA1 = signer.findExistingIdentitySHA1() {
+            onProgress(UpdateProgress(fraction: 0.96, message: "Preserving Full Disk Access identity…"))
+            do {
+                try signer.signAppBundle(at: stagedNewApp.path, certificateSHA1: persistentSHA1)
+            } catch {
+                try? FileManager.default.removeItem(at: stagedNewApp)
+                throw InAppUpdaterError.signatureCheckFailed("Could not preserve persistent identity: \(error)")
+            }
+        }
+
         // Detach DMG explicitly before launching the swap helper.
         _ = try? runTool("/usr/bin/hdiutil", args: ["detach", "-quiet", mountDir.path])
 
         onProgress(UpdateProgress(fraction: 0.99, message: "Installing update & relaunching…"))
-        try launchDetachedSwapAndRelaunch(
+        try Self.launchDetachedSwapAndRelaunch(
             currentAppPath: currentAppURL.path,
             stagedNewAppPath: stagedNewApp.path,
             cleanupDirPath: workDir.path,
@@ -371,7 +387,7 @@ struct InAppUpdater: Sendable {
 
     /// Spawns a detached POSIX shell helper that waits for the current app process to exit,
     /// atomically swaps the staged `.app` into place (rolling back on failure), and relaunches.
-    private func launchDetachedSwapAndRelaunch(
+    static func launchDetachedSwapAndRelaunch(
         currentAppPath: String,
         stagedNewAppPath: String,
         cleanupDirPath: String,
@@ -393,14 +409,16 @@ struct InAppUpdater: Sendable {
 
         if mv "$TARGET" "$BACKUP"; then
             if mv "$STAGED" "$TARGET"; then
-                rm -rf "$BACKUP" "$CLEANUP"
+                rm -rf "$BACKUP"
+                [ -n "$CLEANUP" ] && rm -rf "$CLEANUP"
                 /usr/bin/open -n "$TARGET"
                 exit 0
             else
                 mv "$BACKUP" "$TARGET" 2>/dev/null || true
             fi
         fi
-        rm -rf "$STAGED" "$CLEANUP"
+        rm -rf "$STAGED"
+        [ -n "$CLEANUP" ] && rm -rf "$CLEANUP"
         exit 1
         """
 
