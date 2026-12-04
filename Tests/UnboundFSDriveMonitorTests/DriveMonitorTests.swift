@@ -205,4 +205,54 @@ final class DriveMonitorTests: XCTestCase {
         XCTAssertNil(tracker.process(drives: [existingDrive], activeManagedBSDs: []))
         XCTAssertEqual(tracker.process(drives: [existingDrive, newUSB], activeManagedBSDs: []), newUSB)
     }
+
+    func testAutoMountDriveStoreMatchesAcrossBSDChangesAndPersistsJSON() throws {
+        var store = AutoMountDriveStore()
+        let firstPlug = DetectedDrive(
+            id: "disk4s1",
+            wholeDiskBSDName: "disk4",
+            volumeName: "ESD-ISO",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/ESD-ISO",
+            totalBytes: 15_500_000_000,
+            volumeUUID: "E4B20A11-1111-2222-3333-444455556666"
+        )
+        let secondPlugNewBSD = DetectedDrive(
+            id: "disk17s1",
+            wholeDiskBSDName: "disk17",
+            volumeName: "ESD-ISO",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/ESD-ISO",
+            totalBytes: 15_500_000_000,
+            volumeUUID: "e4b20a11-1111-2222-3333-444455556666"
+        )
+        let differentDrive = DetectedDrive(
+            id: "disk18s1",
+            wholeDiskBSDName: "disk18",
+            volumeName: "BACKUP",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/BACKUP",
+            totalBytes: 500_000_000_000,
+            volumeUUID: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"
+        )
+
+        XCTAssertFalse(store.isRemembered(firstPlug))
+        store.remember(drive: firstPlug, allowRecoverableV1Journal: true)
+        XCTAssertEqual(store.count, 1)
+
+        // Matches the exact same physical USB drive even when macOS assigns a different BSD name
+        let matched = try XCTUnwrap(store.rule(for: secondPlugNewBSD))
+        XCTAssertTrue(matched.allowRecoverableV1Journal)
+        XCTAssertFalse(store.isRemembered(differentDrive))
+
+        // Round-trip JSON persistence
+        let encoded = try XCTUnwrap(store.encodeJSONData())
+        var decoded = AutoMountDriveStore.decode(from: encoded)
+        XCTAssertEqual(decoded.count, 1)
+        XCTAssertTrue(decoded.isRemembered(secondPlugNewBSD))
+
+        decoded.forget(drive: secondPlugNewBSD)
+        XCTAssertEqual(decoded.count, 0)
+        XCTAssertFalse(decoded.isRemembered(firstPlug))
+    }
 }

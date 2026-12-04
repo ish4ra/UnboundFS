@@ -819,6 +819,28 @@ struct DriveListPopoverView: View {
                 .buttonStyle(.plain)
                 .disabled(isBusy)
             }
+
+            if viewModel.isPrivilegedHelperAvailable {
+                Divider()
+                    .overlay(ShearTheme.cardStroke)
+
+                Toggle(isOn: Binding(
+                    get: { viewModel.isAutoMountRemembered(drive) },
+                    set: { viewModel.setAutoMountRemembered($0, for: drive) }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Auto-enable R/W when plugged in")
+                            .font(.system(size: 10.8, weight: .medium))
+                            .foregroundStyle(ShearTheme.silver)
+                        if viewModel.isAutoMountRemembered(drive) && viewModel.passwordlessStatus != .installedAndCurrent {
+                            Text("Enable Passwordless Mode in Settings for zero-click auto-mount.")
+                                .font(.system(size: 9.8))
+                                .foregroundStyle(ShearTheme.steel)
+                        }
+                    }
+                }
+                .toggleStyle(ShearEmberToggleStyle())
+            }
         }
         .padding(12)
         .background(ShearTheme.surfaceElevated)

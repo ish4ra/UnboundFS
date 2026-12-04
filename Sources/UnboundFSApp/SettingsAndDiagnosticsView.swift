@@ -310,6 +310,32 @@ struct SettingsAndDiagnosticsView: View {
             }
             .toggleStyle(ShearEmberToggleStyle())
 
+            if viewModel.autoMountStore.count > 0 {
+                Divider()
+                    .overlay(ShearTheme.cardStroke)
+
+                HStack {
+                    Text("Remembered Auto-R/W Drives (\(viewModel.autoMountStore.count))")
+                        .font(.system(size: 10.8))
+                        .foregroundStyle(ShearTheme.silver)
+                    Spacer()
+                    Button("Clear") {
+                        viewModel.clearAllRememberedAutoMountDrives()
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(ShearTheme.graphite)
+                    .foregroundStyle(ShearTheme.paper)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .buttonStyle(.plain)
+                }
+            }
+
             Text("Uses native macOS Login Items (SMAppService). No background helper daemon required.")
                 .font(.system(size: 10.2))
                 .foregroundStyle(ShearTheme.steel)

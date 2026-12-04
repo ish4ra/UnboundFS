@@ -306,6 +306,22 @@ public struct PhysicalMountCoordinator: Sendable {
         ])
     }
 
+    /// Best-effort cleanup of a dead OpenMacFUSE mount stub after a drive was physically
+    /// unplugged without Safe Eject (`/dev/<bsdName>` no longer exists). Only executes when
+    /// Passwordless Mode is active so it never interrupts the user with a password dialog.
+    public func cleanupStaleMountIfPasswordless(bsdName: String, mountPoint: String) {
+        guard Self.isValidExternalPartitionBSDName(bsdName),
+              Self.isValidManagedMountPoint(mountPoint),
+              passwordlessHelperStatus() == .installedAndCurrent else {
+            return
+        }
+        _ = try? processRunner.run(
+            executablePath: toolPaths.sudoPath,
+            arguments: ["-n", toolPaths.installedHelperScriptPath, "cleanup-stale", bsdName, mountPoint],
+            environment: [:]
+        )
+    }
+
     /// Accepts strict POSIX usernames (`[A-Za-z0-9._-]+`, 1–64 chars).
     public static func isValidUsername(_ username: String) -> Bool {
         guard !username.isEmpty, username.count <= 64 else { return false }

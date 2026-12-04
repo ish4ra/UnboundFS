@@ -25,6 +25,8 @@ public struct DetectedDrive: Identifiable, Codable, Sendable, Equatable {
     public let totalBytes: UInt64?
     /// Available free space in bytes, if mounted and readable.
     public let availableBytes: UInt64?
+    /// Optional hardware volume UUID reported by macOS Disk Arbitration (stable across BSD number changes).
+    public let volumeUUID: String?
     /// Optional read-only safety report from `NTFSVolumeInspector`.
     public let safetyReport: VolumeSafetyReport?
     /// Plain-language note when raw pre-mount inspection requires elevated privileges.
@@ -42,6 +44,16 @@ public struct DetectedDrive: Identifiable, Codable, Sendable, Equatable {
         "/dev/r\(id)"
     }
 
+    /// Stable cross-plug identity key for remembering per-drive auto-mount preferences,
+    /// independent of dynamic BSD partition numbers (`disk4s1` -> `disk5s1`).
+    public var persistentIdentityKey: String {
+        if let uuid = volumeUUID?.trimmingCharacters(in: .whitespacesAndNewlines), !uuid.isEmpty {
+            return "uuid:\(uuid.uppercased())"
+        }
+        let normalizedName = volumeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return "vol:\(normalizedName):\(totalBytes ?? 0)"
+    }
+
     public init(
         id: String,
         wholeDiskBSDName: String,
@@ -53,6 +65,7 @@ public struct DetectedDrive: Identifiable, Codable, Sendable, Equatable {
         isMediaWritable: Bool = true,
         totalBytes: UInt64? = nil,
         availableBytes: UInt64? = nil,
+        volumeUUID: String? = nil,
         safetyReport: VolumeSafetyReport? = nil,
         inspectionNote: String? = nil
     ) {
@@ -66,6 +79,7 @@ public struct DetectedDrive: Identifiable, Codable, Sendable, Equatable {
         self.isMediaWritable = isMediaWritable
         self.totalBytes = totalBytes
         self.availableBytes = availableBytes
+        self.volumeUUID = volumeUUID
         self.safetyReport = safetyReport
         self.inspectionNote = inspectionNote
     }
@@ -226,6 +240,7 @@ public struct DiskArbitrationDescription: Sendable, Equatable {
     public let mountPath: String?
     public let mediaSize: UInt64?
     public let availableBytes: UInt64?
+    public let volumeUUID: String?
     public let isInternal: Bool
     public let isRemovable: Bool
     public let isWritable: Bool
@@ -238,6 +253,7 @@ public struct DiskArbitrationDescription: Sendable, Equatable {
         mountPath: String?,
         mediaSize: UInt64?,
         availableBytes: UInt64? = nil,
+        volumeUUID: String? = nil,
         isInternal: Bool,
         isRemovable: Bool,
         isWritable: Bool,
@@ -249,6 +265,7 @@ public struct DiskArbitrationDescription: Sendable, Equatable {
         self.mountPath = mountPath
         self.mediaSize = mediaSize
         self.availableBytes = availableBytes
+        self.volumeUUID = volumeUUID
         self.isInternal = isInternal
         self.isRemovable = isRemovable
         self.isWritable = isWritable
@@ -287,7 +304,8 @@ public enum DiskArbitrationDescriptionParser {
             isRemovable: desc.isRemovable,
             isMediaWritable: desc.isWritable,
             totalBytes: desc.mediaSize,
-            availableBytes: desc.availableBytes
+            availableBytes: desc.availableBytes,
+            volumeUUID: desc.volumeUUID
         )
     }
 

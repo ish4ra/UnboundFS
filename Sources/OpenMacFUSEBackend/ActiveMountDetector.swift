@@ -95,9 +95,27 @@ public enum ActiveOpenMacFUSEMountDetector {
     }
 
     /// Queries the live macOS process and mount tables to recover active UnboundFS
-    /// OpenMacFUSE Read/Write mounts without requiring elevated privileges.
+    /// OpenMacFUSE Read/Write mounts whose backing `/dev/<bsdName>` block device still exists.
     public static func detectLiveMounts(
-        processRunner: any ProcessRunning = SystemProcessRunner()
+        processRunner: any ProcessRunning = SystemProcessRunner(),
+        deviceExists: (String) -> Bool = { FileManager.default.fileExists(atPath: "/dev/\($0)") }
+    ) -> [ActiveManagedMount] {
+        let all = detectAllRecordedMounts(processRunner: processRunner)
+        return all.filter { deviceExists($0.bsdName) }
+    }
+
+    /// Returns orphaned OpenMacFUSE mounts still lingering in the mount table after a USB
+    /// drive was physically unplugged without Safe Eject (`/dev/<bsdName>` no longer exists).
+    public static func detectStaleMounts(
+        processRunner: any ProcessRunning = SystemProcessRunner(),
+        deviceExists: (String) -> Bool = { FileManager.default.fileExists(atPath: "/dev/\($0)") }
+    ) -> [ActiveManagedMount] {
+        let all = detectAllRecordedMounts(processRunner: processRunner)
+        return all.filter { !deviceExists($0.bsdName) }
+    }
+
+    private static func detectAllRecordedMounts(
+        processRunner: any ProcessRunning
     ) -> [ActiveManagedMount] {
         guard let psResult = try? processRunner.run(
             executablePath: "/bin/ps",
