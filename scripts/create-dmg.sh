@@ -71,7 +71,7 @@ UnboundFS ${VERSION} — Storage without boundaries.
    - UnboundFS inspects the drive strictly read-only first (blocking Windows
      Fast Startup / hiberfil.sys, dirty volumes, unclean journals, or BitLocker).
    - Enter your macOS administrator password (and allow "network volumes" once).
-   - Always click "Eject" or "Read-Only" in UnboundFS before unplugging the drive.
+   - Always click "Eject" or "Disable R/W" in UnboundFS before unplugging the drive.
 
 4. Safety & License:
    - Pre-release software: always keep backups of important data.
@@ -82,13 +82,26 @@ EOF
 
 echo "==> [2/4] Creating compressed UDZO DMG at $DMG_PATH..."
 rm -f "$DMG_PATH" "$SHA_PATH"
-hdiutil create \
-    -volname "UnboundFS ${VERSION}" \
-    -srcfolder "$STAGE_DIR" \
-    -ov \
-    -format UDZO \
-    -imagekey zlib-level=9 \
-    "$DMG_PATH"
+DMG_CREATED=0
+for attempt in 1 2 3 4 5; do
+    if hdiutil create \
+        -volname "UnboundFS ${VERSION}" \
+        -srcfolder "$STAGE_DIR" \
+        -ov \
+        -format UDZO \
+        -imagekey zlib-level=9 \
+        "$DMG_PATH"; then
+        DMG_CREATED=1
+        break
+    fi
+    echo "WARN: hdiutil create attempt ${attempt}/5 failed (transient macOS Resource busy); retrying in 3s..." >&2
+    rm -f "$DMG_PATH"
+    sleep 3
+done
+if [[ "$DMG_CREATED" -ne 1 ]]; then
+    echo "FAIL: hdiutil create failed after 5 attempts." >&2
+    exit 1
+fi
 
 echo "==> [3/4] Verifying DMG integrity (hdiutil verify)..."
 hdiutil verify "$DMG_PATH"

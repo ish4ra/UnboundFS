@@ -326,6 +326,20 @@ public struct PhysicalMountCoordinator: Sendable {
         )
     }
 
+    /// Best-effort sweep of dead loopback NFS mounts under `/Volumes/` whose owning `ntfs-3g`
+    /// server process has already exited (e.g. after a USB yank + watchdog exit). Only runs
+    /// silently when Passwordless Mode is active.
+    public func cleanupOrphanedMountsIfPasswordless() {
+        guard passwordlessHelperStatus() == .installedAndCurrent else {
+            return
+        }
+        _ = try? processRunner.run(
+            executablePath: toolPaths.sudoPath,
+            arguments: ["-n", toolPaths.installedHelperScriptPath, "cleanup-orphans"],
+            environment: [:]
+        )
+    }
+
     /// Accepts strict POSIX usernames (`[A-Za-z0-9._-]+`, 1–64 chars).
     public static func isValidUsername(_ username: String) -> Bool {
         guard !username.isEmpty, username.count <= 64 else { return false }
@@ -344,7 +358,7 @@ public struct PhysicalMountCoordinator: Sendable {
     /// `/usr/local/libexec/unboundfs/`. Only incremented when the privileged script protocol
     /// or bundled `ntfs-3g` changes in a way requiring a helper refresh — so regular app
     /// updates never prompt the user for their Mac password again.
-    public static let helperSchemaVersion = "v2"
+    public static let helperSchemaVersion = "v3"
 
     /// Computes a deterministic 64-character SHA-256 fingerprint across the three bundled
     /// privileged helper files.

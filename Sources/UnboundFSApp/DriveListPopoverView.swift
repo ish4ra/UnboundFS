@@ -665,7 +665,7 @@ struct DriveListPopoverView: View {
                     Text(drive.volumeName)
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(ShearTheme.paper)
-                    Text("/dev/\(drive.id) · NTFS · \(managedRW != nil ? "Read/Write (OpenMacFUSE)" : (drive.isMounted ? "Read-Only (macOS)" : "Unmounted"))")
+                    Text("/dev/\(drive.id) · NTFS · \(managedRW != nil ? "Read/Write" : (drive.isMounted ? "Read-Only (macOS)" : "Unmounted"))")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(managedRW != nil ? ShearTheme.reversedEmber : ShearTheme.steel)
                         .lineLimit(1)
@@ -696,7 +696,7 @@ struct DriveListPopoverView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(ShearTheme.silver)
                 Text(managedRW != nil
-                     ? "Path: \(managedRW!.mountPoint). Always click Safe Eject or Switch to Read-Only before unplugging."
+                     ? "Path: \(managedRW!.mountPoint). Always click Eject or Disable R/W before unplugging."
                      : summary.detail)
                     .font(.system(size: 11))
                     .foregroundStyle(ShearTheme.steel)
@@ -728,7 +728,7 @@ struct DriveListPopoverView: View {
                     Button {
                         viewModel.switchToReadOnly(drive)
                     } label: {
-                        Label("Read-Only", systemImage: "lock.fill")
+                        Label("Disable R/W", systemImage: "lock.fill")
                             .font(.system(size: 11.5, weight: .medium))
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 5)
@@ -742,6 +742,7 @@ struct DriveListPopoverView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
+                    .help("Flush writes and switch this drive safely back to Read-Only")
                 } else if viewModel.isPrivilegedHelperAvailable {
                     Button {
                         viewModel.requestEnableReadWrite(drive)

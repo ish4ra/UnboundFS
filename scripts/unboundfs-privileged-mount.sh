@@ -95,6 +95,33 @@ resolve_ntfs3g_bin() {
     fi
 }
 
+MANAGED_MOUNTS_TAB="/var/tmp/unboundfs-managed-mounts.tab"
+
+record_managed_mount() {
+    local bsd="$1"
+    local mnt="$2"
+    local tmp_tab="${MANAGED_MOUNTS_TAB}.tmp.$$"
+    if [[ -f "$MANAGED_MOUNTS_TAB" ]]; then
+        grep -Fv "|${mnt}" "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
+    else
+        : > "$tmp_tab"
+    fi
+    printf '%s|%s\n' "$bsd" "$mnt" >> "$tmp_tab"
+    mv -f "$tmp_tab" "$MANAGED_MOUNTS_TAB"
+    chmod 644 "$MANAGED_MOUNTS_TAB" 2>/dev/null || true
+}
+
+forget_managed_mount() {
+    local mnt="$1"
+    if [[ ! -f "$MANAGED_MOUNTS_TAB" ]]; then
+        return 0
+    fi
+    local tmp_tab="${MANAGED_MOUNTS_TAB}.tmp.$$"
+    grep -Fv "|${mnt}" "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
+    mv -f "$tmp_tab" "$MANAGED_MOUNTS_TAB"
+    chmod 644 "$MANAGED_MOUNTS_TAB" 2>/dev/null || true
+}
+
 reclaim_orphaned_mount_point() {
     local candidate="$1"
     if [[ ! -e "$candidate" ]]; then
@@ -106,11 +133,11 @@ reclaim_orphaned_mount_point() {
         if [[ -d "$candidate" ]]; then
             rmdir "$candidate" 2>/dev/null || true
         fi
+        forget_managed_mount "$candidate"
         return 0
     fi
 
-    # Case 2: Stale OpenMacFUSE mount whose backing /dev/diskNsM device no longer exists
-    # (drive was physically unplugged without Safe Eject) -> safely reap the dead FUSE stub.
+    # Case 2: OpenMacFUSE ntfs-3g process exists for this mount, but its /dev/diskNsM disappeared
     local stale_dev
     stale_dev="$(/bin/ps -axo args | grep 'ntfs-3g' | grep 'openmacfuse_' | grep -F " ${candidate}" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\/dev\/r?disk[1-9][0-9]*s[1-9][0-9]*$/) {print $i; exit}}' || true)"
     if [[ -n "$stale_dev" ]]; then
@@ -119,8 +146,51 @@ reclaim_orphaned_mount_point() {
         if [[ ! -e "/dev/${stale_bsd}" ]]; then
             /sbin/umount -f "$candidate" >/dev/null 2>&1 || true
             rmdir "$candidate" 2>/dev/null || true
+            forget_managed_mount "$candidate"
+        fi
+        return 0
+    fi
+
+    # Case 3: Dead 127.0.0.1:/ loopback NFS mount whose ntfs-3g / FUSE server process already exited
+    # (e.g., watchdog terminated after USB yank) -> zero server processes reference this mount point.
+    if /sbin/mount | grep -E "^(127\.0\.0\.1|localhost):/.* on " | grep -Fq " on ${candidate} (nfs,"; then
+        if ! /bin/ps -axo args | grep -v 'unboundfs-privileged-mount\.sh' | grep -Fq " ${candidate}"; then
+            /sbin/umount -f "$candidate" >/dev/null 2>&1 || true
+            rmdir "$candidate" 2>/dev/null || true
+            forget_managed_mount "$candidate"
         fi
     fi
+}
+
+cleanup_all_orphans() {
+    # 1. Check all mount points explicitly recorded by UnboundFS
+    if [[ -f "$MANAGED_MOUNTS_TAB" ]]; then
+        local line bsd mnt
+        while IFS='|' read -r bsd mnt; do
+            [[ -z "$mnt" ]] && continue
+            if [[ "$mnt" != /Volumes/* ]]; then
+                continue
+            fi
+            if [[ ! -e "/dev/${bsd}" ]] || ! /bin/ps -axo args | grep 'ntfs-3g' | grep 'openmacfuse_' | grep -Fq " ${mnt}"; then
+                if /sbin/mount | grep -Fq " on ${mnt} (nfs,"; then
+                    /sbin/umount -f "$mnt" >/dev/null 2>&1 || true
+                fi
+                if [[ -d "$mnt" ]] && ! /sbin/mount | grep -Fq " on ${mnt} "; then
+                    rmdir "$mnt" 2>/dev/null || true
+                fi
+                forget_managed_mount "$mnt"
+            fi
+        done < "$MANAGED_MOUNTS_TAB"
+    fi
+
+    # 2. Sweep any dead 127.0.0.1:/ loopback NFS mounts under /Volumes/ with zero owning processes
+    local mount_line mnt_path
+    while IFS= read -r mount_line; do
+        [[ -z "$mount_line" ]] && continue
+        mnt_path="$(printf '%s' "$mount_line" | sed -n 's/^.* on \(\/Volumes\/[^()]*\) (nfs,.*/\1/p')"
+        [[ -z "$mnt_path" ]] && continue
+        reclaim_orphaned_mount_point "$mnt_path"
+    done < <(/sbin/mount | grep -E '^(127\.0\.0\.1|localhost):/.* on /Volumes/.* \(nfs,' || true)
 }
 
 allocate_mount_point() {
@@ -130,6 +200,7 @@ allocate_mount_point() {
     local candidate="/Volumes/${base_name}"
     local suffix=2
 
+    cleanup_all_orphans
     reclaim_orphaned_mount_point "$candidate"
 
     while [[ -e "$candidate" ]]; do
@@ -287,6 +358,8 @@ case "$ACTION" in
             exit 72
         fi
 
+        record_managed_mount "$BSD_NAME" "$MOUNT_POINT"
+
         echo "UNBOUNDFS_RESULT=MOUNTED_RW"
         echo "UNBOUNDFS_MOUNT_POINT=${MOUNT_POINT}"
         echo "UNBOUNDFS_REPORT_JSON_BEGIN"
@@ -305,6 +378,7 @@ case "$ACTION" in
             /sbin/umount "$MOUNT_POINT"
         fi
         rmdir "$MOUNT_POINT" 2>/dev/null || true
+        forget_managed_mount "$MOUNT_POINT"
         /usr/sbin/diskutil mount readOnly "/dev/${BSD_NAME}" >/dev/null
         ;;
 
@@ -323,6 +397,7 @@ case "$ACTION" in
             fi
         fi
         rmdir "$MOUNT_POINT" 2>/dev/null || true
+        forget_managed_mount "$MOUNT_POINT"
         if [[ -e "/dev/${WHOLE_DISK}" ]]; then
             /usr/sbin/diskutil eject "/dev/${WHOLE_DISK}" >/dev/null
         fi
@@ -343,10 +418,15 @@ case "$ACTION" in
             /sbin/umount -f "$MOUNT_POINT" >/dev/null 2>&1 || true
         fi
         rmdir "$MOUNT_POINT" 2>/dev/null || true
+        forget_managed_mount "$MOUNT_POINT"
+        ;;
+
+    cleanup-orphans)
+        cleanup_all_orphans
         ;;
 
     *)
-        echo "Usage: $0 <version|inspect|mount-rw|mount-rw-recover|unmount-and-ro|safe-eject|cleanup-stale> ..." >&2
+        echo "Usage: $0 <version|inspect|mount-rw|mount-rw-recover|unmount-and-ro|safe-eject|cleanup-stale|cleanup-orphans> ..." >&2
         exit 64
         ;;
 esac
