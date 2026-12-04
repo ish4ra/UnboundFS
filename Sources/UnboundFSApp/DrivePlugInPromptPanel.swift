@@ -7,6 +7,13 @@ import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
 
+/// Custom borderless non-activating `NSPanel` subclass allowing immediate first-click
+/// hit-testing on all SwiftUI buttons even when another app (e.g. Finder) is frontmost.
+private final class ClickableHUDPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
+
 /// Floating dark-first Shear (Silver & Ember) HUD panel displayed neatly beneath the
 /// macOS menu bar when a new external NTFS drive is plugged in while UnboundFS runs
 /// in the background.
@@ -14,19 +21,30 @@ import UnboundFSDriveMonitor
 final class DrivePlugInPromptWindowController {
     private var panel: NSPanel?
     private var currentDriveID: String?
+    private var autoDismissTask: Task<Void, Never>?
 
     var activeDriveID: String? {
         currentDriveID
     }
 
-    func show(drive: DetectedDrive, viewModel: UnboundFSAppViewModel) {
+    func show(
+        drive: DetectedDrive,
+        viewModel: UnboundFSAppViewModel,
+        isAutoMounting: Bool = false
+    ) {
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
         currentDriveID = drive.id
 
         let rootView = DrivePlugInPromptView(
             drive: drive,
             viewModel: viewModel,
+            startedAsAutoMount: isAutoMounting,
             onDismiss: { [weak self] in
                 self?.dismiss()
+            },
+            onScheduleAutoDismiss: { [weak self] seconds in
+                self?.scheduleAutoDismiss(after: seconds, matchingDriveID: drive.id)
             }
         )
 
@@ -41,8 +59,8 @@ final class DrivePlugInPromptWindowController {
 
         let hosting = NSHostingView(rootView: rootView)
         hosting.sizingOptions = [.intrinsicContentSize]
-        let newPanel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 372, height: 196),
+        let newPanel = ClickableHUDPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 372, height: 210),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -52,8 +70,10 @@ final class DrivePlugInPromptWindowController {
         newPanel.hasShadow = true
         newPanel.level = .floating
         newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        newPanel.isMovableByWindowBackground = true
+        // Keep false so button clicks inside borderless SwiftUI views are never swallowed as window drags.
+        newPanel.isMovableByWindowBackground = false
         newPanel.hidesOnDeactivate = false
+        newPanel.becomesKeyOnlyIfNeeded = true
         newPanel.contentView = hosting
 
         positionTopRight(newPanel)
@@ -65,14 +85,26 @@ final class DrivePlugInPromptWindowController {
         if let bsdName, currentDriveID != bsdName {
             return
         }
+        autoDismissTask?.cancel()
+        autoDismissTask = nil
         panel?.orderOut(nil)
         panel = nil
         currentDriveID = nil
     }
 
+    private func scheduleAutoDismiss(after seconds: Double, matchingDriveID bsdName: String) {
+        autoDismissTask?.cancel()
+        autoDismissTask = Task { @MainActor [weak self] in
+            let nanos = UInt64(max(1.0, seconds) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: nanos)
+            guard !Task.isCancelled else { return }
+            self?.dismiss(ifMatching: bsdName)
+        }
+    }
+
     private func positionTopRight(_ window: NSWindow) {
-        let fitting = window.contentView?.fittingSize ?? NSSize(width: 372, height: 196)
-        let size = NSSize(width: 372, height: max(168, fitting.height))
+        let fitting = window.contentView?.fittingSize ?? NSSize(width: 372, height: 210)
+        let size = NSSize(width: 372, height: max(172, fitting.height))
         window.setContentSize(size)
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
@@ -89,18 +121,27 @@ final class DrivePlugInPromptWindowController {
 private struct DrivePlugInPromptView: View {
     let initialDrive: DetectedDrive
     @ObservedObject var viewModel: UnboundFSAppViewModel
+    let startedAsAutoMount: Bool
     let onDismiss: () -> Void
+    let onScheduleAutoDismiss: (Double) -> Void
 
-    @State private var hasAttemptedEnable: Bool = false
+    @State private var hasAttemptedEnable: Bool
+    @State private var rememberForAutoMount: Bool = true
+    @State private var didScheduleSuccessAutoDismiss: Bool = false
 
     init(
         drive: DetectedDrive,
         viewModel: UnboundFSAppViewModel,
-        onDismiss: @escaping () -> Void
+        startedAsAutoMount: Bool,
+        onDismiss: @escaping () -> Void,
+        onScheduleAutoDismiss: @escaping (Double) -> Void
     ) {
         self.initialDrive = drive
         self.viewModel = viewModel
+        self.startedAsAutoMount = startedAsAutoMount
         self.onDismiss = onDismiss
+        self.onScheduleAutoDismiss = onScheduleAutoDismiss
+        self._hasAttemptedEnable = State(initialValue: startedAsAutoMount)
     }
 
     private var drive: DetectedDrive {
@@ -164,9 +205,10 @@ private struct DrivePlugInPromptView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ShearTheme.steel)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 24, height: 24)
                         .background(ShearTheme.graphite)
                         .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Dismiss")
@@ -215,11 +257,20 @@ private struct DrivePlugInPromptView: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .preferredColorScheme(.dark)
+        .onChange(of: managedRW != nil) { _, isMountedRW in
+            if isMountedRW && startedAsAutoMount && !didScheduleSuccessAutoDismiss {
+                didScheduleSuccessAutoDismiss = true
+                onScheduleAutoDismiss(5.0)
+            }
+        }
     }
 
     private var headerSubtitle: String {
         if managedRW != nil {
-            return "Read/Write Enabled"
+            return startedAsAutoMount ? "Read/Write Enabled Automatically" : "Read/Write Enabled"
+        }
+        if isBusy && startedAsAutoMount {
+            return "Auto-Enabling Read/Write…"
         }
         if needsV1JournalRecovery {
             return "Windows Quick-Removal Journal Detected"
@@ -237,6 +288,55 @@ private struct DrivePlugInPromptView: View {
         return "/dev/\(drive.id) · NTFS"
     }
 
+    // Reusable full-area clickable Shear buttons (all padding & contentShape INSIDE label!)
+    private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.4, weight: .medium))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 7)
+                .background(ShearTheme.graphite)
+                .foregroundStyle(ShearTheme.paper)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func primaryButton(_ title: String, systemImage: String? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Group {
+                if let systemImage {
+                    Label(title, systemImage: systemImage)
+                } else {
+                    Text(title)
+                }
+            }
+            .font(.system(size: 11.4, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(ShearTheme.ember)
+            .foregroundStyle(ShearTheme.ink)
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var rememberDriveToggleRow: some View {
+        Toggle(isOn: $rememberForAutoMount) {
+            Text("Always auto-enable R/W for this drive")
+                .font(.system(size: 10.6))
+                .foregroundStyle(ShearTheme.silver)
+        }
+        .toggleStyle(ShearEmberToggleStyle())
+        .padding(.top, 1)
+    }
+
     @ViewBuilder
     private var contentBody: some View {
         if let managed = managedRW {
@@ -246,34 +346,13 @@ private struct DrivePlugInPromptView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button("Done") {
+                secondaryButton("Done") {
                     dismissCleanly()
                 }
-                .font(.system(size: 11.5, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .buttonStyle(.plain)
-
-                Button {
+                primaryButton("Open in Finder", systemImage: "folder") {
                     viewModel.openInFinder(drive)
                     dismissCleanly()
-                } label: {
-                    Label("Open in Finder", systemImage: "folder")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.ember)
-                        .foregroundStyle(ShearTheme.ink)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
             }
         } else if isBusy {
             HStack(spacing: 8) {
@@ -293,30 +372,13 @@ private struct DrivePlugInPromptView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button("Keep Read-Only") {
+                secondaryButton("Keep Read-Only") {
                     dismissCleanly()
                 }
-                .font(.system(size: 11.2, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .buttonStyle(.plain)
-
-                Button {
+                primaryButton("Open Settings") {
                     viewModel.openFullDiskAccessSettings()
                     dismissCleanly()
-                } label: {
-                    Text("Open Settings")
-                        .font(.system(size: 11.2, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.ember)
-                        .foregroundStyle(ShearTheme.ink)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
-                .buttonStyle(.plain)
             }
         } else if needsV1JournalRecovery {
             Text("Unclosed Windows Quick-Removal v1.1 journal found (no dirty flag or Fast Startup). Recover the v1.1 journal and mount Read/Write now?")
@@ -324,38 +386,19 @@ private struct DrivePlugInPromptView: View {
                 .foregroundStyle(ShearTheme.silver)
                 .fixedSize(horizontal: false, vertical: true)
 
+            rememberDriveToggleRow
+
             HStack(spacing: 8) {
-                Button("Keep Read-Only") {
+                secondaryButton("Keep Read-Only") {
                     dismissCleanly()
                 }
-                .font(.system(size: 11.2, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .buttonStyle(.plain)
-
-                Button {
+                primaryButton("Recover & Enable R/W") {
                     hasAttemptedEnable = true
                     if viewModel.passwordlessStatus != .installedAndCurrent {
                         NSApp.activate(ignoringOtherApps: true)
                     }
-                    viewModel.confirmRecoverAndEnableReadWrite(drive)
-                } label: {
-                    Text("Recover & Enable R/W")
-                        .font(.system(size: 11.2, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.ember)
-                        .foregroundStyle(ShearTheme.ink)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    viewModel.confirmRecoverAndEnableReadWrite(drive, rememberForAutoMount: rememberForAutoMount)
                 }
-                .buttonStyle(.plain)
             }
         } else if hasAttemptedEnable, let error = viewModel.errorBanner {
             Text(error)
@@ -364,38 +407,17 @@ private struct DrivePlugInPromptView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                Button("Keep Read-Only") {
+                secondaryButton("Keep Read-Only") {
                     dismissCleanly()
                 }
-                .font(.system(size: 11.5, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .buttonStyle(.plain)
-
                 if effectiveReport == nil {
-                    Button {
+                    primaryButton("Try Again") {
                         hasAttemptedEnable = true
                         if viewModel.passwordlessStatus != .installedAndCurrent {
                             NSApp.activate(ignoringOtherApps: true)
                         }
-                        viewModel.confirmEnableReadWrite(drive)
-                    } label: {
-                        Text("Try Again")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 6)
-                            .background(ShearTheme.ember)
-                            .foregroundStyle(ShearTheme.ink)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        viewModel.confirmEnableReadWrite(drive, rememberForAutoMount: rememberForAutoMount)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         } else {
@@ -404,38 +426,19 @@ private struct DrivePlugInPromptView: View {
                 .foregroundStyle(ShearTheme.silver)
                 .fixedSize(horizontal: false, vertical: true)
 
+            rememberDriveToggleRow
+
             HStack(spacing: 8) {
-                Button("Keep Read-Only") {
+                secondaryButton("Keep Read-Only") {
                     dismissCleanly()
                 }
-                .font(.system(size: 11.5, weight: .medium))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(ShearTheme.graphite)
-                .foregroundStyle(ShearTheme.paper)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.09), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .buttonStyle(.plain)
-
-                Button {
+                primaryButton("Enable Read/Write", systemImage: "pencil.line") {
                     hasAttemptedEnable = true
                     if viewModel.passwordlessStatus != .installedAndCurrent {
                         NSApp.activate(ignoringOtherApps: true)
                     }
-                    viewModel.confirmEnableReadWrite(drive)
-                } label: {
-                    Label("Enable Read/Write", systemImage: "pencil.line")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
-                        .background(ShearTheme.ember)
-                        .foregroundStyle(ShearTheme.ink)
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    viewModel.confirmEnableReadWrite(drive, rememberForAutoMount: rememberForAutoMount)
                 }
-                .buttonStyle(.plain)
             }
         }
     }

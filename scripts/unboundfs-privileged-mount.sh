@@ -95,6 +95,34 @@ resolve_ntfs3g_bin() {
     fi
 }
 
+reclaim_orphaned_mount_point() {
+    local candidate="$1"
+    if [[ ! -e "$candidate" ]]; then
+        return 0
+    fi
+
+    # Case 1: Leftover empty directory not in /sbin/mount -> safe rmdir so we reuse /Volumes/<name>
+    if ! /sbin/mount | grep -Fq " on ${candidate} "; then
+        if [[ -d "$candidate" ]]; then
+            rmdir "$candidate" 2>/dev/null || true
+        fi
+        return 0
+    fi
+
+    # Case 2: Stale OpenMacFUSE mount whose backing /dev/diskNsM device no longer exists
+    # (drive was physically unplugged without Safe Eject) -> safely reap the dead FUSE stub.
+    local stale_dev
+    stale_dev="$(/bin/ps -axo args | grep 'ntfs-3g' | grep 'openmacfuse_' | grep -F " ${candidate}" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\/dev\/r?disk[1-9][0-9]*s[1-9][0-9]*$/) {print $i; exit}}' || true)"
+    if [[ -n "$stale_dev" ]]; then
+        local stale_bsd="${stale_dev#/dev/r}"
+        stale_bsd="${stale_bsd#/dev/}"
+        if [[ ! -e "/dev/${stale_bsd}" ]]; then
+            /sbin/umount -f "$candidate" >/dev/null 2>&1 || true
+            rmdir "$candidate" 2>/dev/null || true
+        fi
+    fi
+}
+
 allocate_mount_point() {
     local base_name="$1"
     local uid="$2"
@@ -102,8 +130,14 @@ allocate_mount_point() {
     local candidate="/Volumes/${base_name}"
     local suffix=2
 
+    reclaim_orphaned_mount_point "$candidate"
+
     while [[ -e "$candidate" ]]; do
         candidate="/Volumes/${base_name}-${suffix}"
+        reclaim_orphaned_mount_point "$candidate"
+        if [[ ! -e "$candidate" ]]; then
+            break
+        fi
         suffix=$((suffix + 1))
         if [[ "$suffix" -gt 99 ]]; then
             echo "Could not allocate a unique mount point under /Volumes/" >&2
@@ -288,8 +322,25 @@ case "$ACTION" in
         /usr/sbin/diskutil eject "/dev/${WHOLE_DISK}" >/dev/null
         ;;
 
+    cleanup-stale)
+        BSD_NAME="${2:?missing partition BSD name}"
+        MOUNT_POINT="${3:?missing mount point}"
+        validate_partition_bsd "$BSD_NAME"
+        validate_mount_point "$MOUNT_POINT"
+
+        # Strictly refuse to touch any device that is still physically attached!
+        if [[ -e "/dev/${BSD_NAME}" ]]; then
+            echo "Refused cleanup-stale: /dev/${BSD_NAME} is still attached" >&2
+            exit 64
+        fi
+        if /sbin/mount | grep -Fq " on ${MOUNT_POINT} "; then
+            /sbin/umount -f "$MOUNT_POINT" >/dev/null 2>&1 || true
+        fi
+        rmdir "$MOUNT_POINT" 2>/dev/null || true
+        ;;
+
     *)
-        echo "Usage: $0 <inspect|mount-rw|unmount-and-ro|safe-eject> ..." >&2
+        echo "Usage: $0 <version|inspect|mount-rw|mount-rw-recover|unmount-and-ro|safe-eject|cleanup-stale> ..." >&2
         exit 64
         ;;
 esac

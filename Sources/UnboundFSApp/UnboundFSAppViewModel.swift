@@ -26,6 +26,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
         static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
+        static let rememberedAutoMountDrives = "UnboundFS.RememberedAutoMountDrives"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
@@ -38,6 +39,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var checkUpdatesOnLaunch: Bool
     @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var promptOnDriveConnect: Bool
+    @Published private(set) var autoMountStore: AutoMountDriveStore = AutoMountDriveStore()
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
     @Published private(set) var persistentSigningStatus: PersistentSigningStatus = .adHoc
@@ -104,13 +106,17 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.promptOnDriveConnect = true
         }
 
+        if let savedAutoMountData = defaults.data(forKey: DefaultsKeys.rememberedAutoMountDrives) {
+            self.autoMountStore = AutoMountDriveStore.decode(from: savedAutoMountData)
+        }
+
         self.dismissedPasswordlessBanner = defaults.bool(forKey: DefaultsKeys.dismissedPasswordlessBanner)
         self.dismissedPersistentSigningBanner = defaults.bool(forKey: DefaultsKeys.dismissedPersistentSigningBanner)
 
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
-        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess))")
+        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess), rememberedDrives=\(self.autoMountStore.count))")
         installSleepWakeObservers()
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
@@ -439,15 +445,57 @@ final class UnboundFSAppViewModel: ObservableObject {
         pendingJournalRecoveryDrive = drive
     }
 
-    func confirmEnableReadWrite(_ drive: DetectedDrive) {
-        performRemountReadWrite(drive, allowRecoverableV1Journal: false)
+    func isAutoMountRemembered(_ drive: DetectedDrive) -> Bool {
+        autoMountStore.isRemembered(drive)
     }
 
-    func confirmRecoverAndEnableReadWrite(_ drive: DetectedDrive) {
-        performRemountReadWrite(drive, allowRecoverableV1Journal: true)
+    func setAutoMountRemembered(_ enabled: Bool, for drive: DetectedDrive) {
+        if enabled {
+            let allowV1 = autoMountStore.rule(for: drive)?.allowRecoverableV1Journal
+                ?? (effectiveSafetyReport(for: drive)?.isRecoverableV1JournalOnly == true)
+            autoMountStore.remember(drive: drive, allowRecoverableV1Journal: allowV1)
+            log("auto-mount", "Remembered \(drive.volumeName) (\(drive.persistentIdentityKey)) for automatic R/W on plug-in")
+        } else {
+            autoMountStore.forget(drive: drive)
+            log("auto-mount", "Removed \(drive.volumeName) (\(drive.persistentIdentityKey)) from automatic R/W list")
+        }
+        persistAutoMountStore()
     }
 
-    private func performRemountReadWrite(_ drive: DetectedDrive, allowRecoverableV1Journal: Bool) {
+    func clearAllRememberedAutoMountDrives() {
+        autoMountStore.forgetAll()
+        persistAutoMountStore()
+        log("auto-mount", "Cleared all remembered auto-R/W drives")
+        statusBanner = "Cleared all remembered auto-R/W drives."
+    }
+
+    private func persistAutoMountStore() {
+        if let data = autoMountStore.encodeJSONData() {
+            UserDefaults.standard.set(data, forKey: DefaultsKeys.rememberedAutoMountDrives)
+        }
+    }
+
+    func confirmEnableReadWrite(_ drive: DetectedDrive, rememberForAutoMount: Bool = true) {
+        performRemountReadWrite(
+            drive,
+            allowRecoverableV1Journal: false,
+            rememberForAutoMount: rememberForAutoMount
+        )
+    }
+
+    func confirmRecoverAndEnableReadWrite(_ drive: DetectedDrive, rememberForAutoMount: Bool = true) {
+        performRemountReadWrite(
+            drive,
+            allowRecoverableV1Journal: true,
+            rememberForAutoMount: rememberForAutoMount
+        )
+    }
+
+    private func performRemountReadWrite(
+        _ drive: DetectedDrive,
+        allowRecoverableV1Journal: Bool,
+        rememberForAutoMount: Bool
+    ) {
         pendingReadWriteConfirmationDrive = nil
         pendingJournalRecoveryDrive = nil
         guard busyDriveID == nil else { return }
@@ -463,7 +511,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         statusBanner = allowRecoverableV1Journal
             ? "Recovering v1.1 journal and mounting \(drive.volumeName) Read/Write…"
             : "Checking NTFS safety gates and remounting \(drive.volumeName) Read/Write…"
-        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName), recoverV1=\(allowRecoverableV1Journal))")
+        log("mount-rw", "User confirmed R/W opt-in for /dev/\(drive.id) (\(drive.volumeName), recoverV1=\(allowRecoverableV1Journal), remember=\(rememberForAutoMount))")
 
         let uid = getuid()
         let gid = getgid()
@@ -488,7 +536,14 @@ final class UnboundFSAppViewModel: ObservableObject {
                         self.inspectedReportsByBSD[drive.id] = report
                         self.needsFullDiskAccessPrompt = false
                         self.pendingJournalRecoveryDrive = nil
-                        self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint) (recoverV1=\(allowRecoverableV1Journal))")
+                        if rememberForAutoMount {
+                            self.autoMountStore.remember(
+                                drive: drive,
+                                allowRecoverableV1Journal: allowRecoverableV1Journal
+                            )
+                            self.persistAutoMountStore()
+                        }
+                        self.log("mount-rw", "Mounted /dev/\(drive.id) R/W at \(mountPoint) (recoverV1=\(allowRecoverableV1Journal), remembered=\(rememberForAutoMount))")
                         self.statusBanner = "\(drive.volumeName) is now mounted Read/Write at \(mountPoint). Always use Safe Eject before unplugging."
                         self.errorBanner = nil
                         if self.openInFinderOnMount {
@@ -848,13 +903,23 @@ final class UnboundFSAppViewModel: ObservableObject {
     }
 
     private func syncLiveOpenMacFUSEMounts(reason: String) {
+        let coordinator = self.coordinator
         Task.detached(priority: .utility) {
             let liveMounts = ActiveOpenMacFUSEMountDetector.detectLiveMounts()
+            let staleMounts = ActiveOpenMacFUSEMountDetector.detectStaleMounts()
+            if let coordinator {
+                for stale in staleMounts {
+                    coordinator.cleanupStaleMountIfPasswordless(
+                        bsdName: stale.bsdName,
+                        mountPoint: stale.mountPoint
+                    )
+                }
+            }
             await MainActor.run {
                 var mergedMounts = self.managedReadWriteMounts
                 let liveBSDs = Set(liveMounts.map(\.bsdName))
 
-                // Remove any tracked mount that is no longer active on the system.
+                // Remove any tracked mount that is no longer active or whose /dev/<bsd> disappeared.
                 mergedMounts = mergedMounts.filter { liveBSDs.contains($0.key) }
 
                 var recoveredCount = 0
@@ -873,6 +938,9 @@ final class UnboundFSAppViewModel: ObservableObject {
                 }
 
                 self.managedReadWriteMounts = mergedMounts
+                if !staleMounts.isEmpty {
+                    self.log("mount-rw", "Cleaned \(staleMounts.count) stale disconnected FUSE mount stub(s) on \(reason)")
+                }
                 if recoveredCount > 0 {
                     self.log("mount-rw", "Recovered \(recoveredCount) active OpenMacFUSE R/W mount(s) on \(reason)")
                 }
@@ -887,7 +955,27 @@ final class UnboundFSAppViewModel: ObservableObject {
         drives = incoming
         if !managedReadWriteMounts.isEmpty {
             let fm = FileManager.default
-            managedReadWriteMounts = managedReadWriteMounts.filter { fm.fileExists(atPath: $0.value.mountPoint) }
+            var staleRemoved: [ManagedReadWriteMount] = []
+            managedReadWriteMounts = managedReadWriteMounts.filter { bsdName, managed in
+                let deviceStillPresent = fm.fileExists(atPath: "/dev/\(bsdName)")
+                let mountStillPresent = fm.fileExists(atPath: managed.mountPoint)
+                if !deviceStillPresent {
+                    staleRemoved.append(managed)
+                    return false
+                }
+                return mountStillPresent
+            }
+            if !staleRemoved.isEmpty, let coordinator {
+                for stale in staleRemoved {
+                    log("mount-rw", "Drive /dev/\(stale.bsdName) was unplugged without eject — removing ghost card and cleaning \(stale.mountPoint)")
+                    Task.detached(priority: .utility) {
+                        coordinator.cleanupStaleMountIfPasswordless(
+                            bsdName: stale.bsdName,
+                            mountPoint: stale.mountPoint
+                        )
+                    }
+                }
+            }
             syncLiveOpenMacFUSEMounts(reason: "disk-change")
         }
         mergeManagedMountsIntoDriveList()
@@ -915,11 +1003,21 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
 
         if let drive = newlyConnected,
-           promptOnDriveConnect,
            isPrivilegedHelperAvailable,
            busyDriveID == nil {
-            log("ui", "New external NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — showing plug-in R/W prompt")
-            plugInPromptController.show(drive: drive, viewModel: self)
+            if let rememberedRule = autoMountStore.rule(for: drive),
+               passwordlessStatus == .installedAndCurrent {
+                log("auto-mount", "Remembered NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — auto-enabling Read/Write (recoverV1=\(rememberedRule.allowRecoverableV1Journal))")
+                plugInPromptController.show(drive: drive, viewModel: self, isAutoMounting: true)
+                performRemountReadWrite(
+                    drive,
+                    allowRecoverableV1Journal: rememberedRule.allowRecoverableV1Journal,
+                    rememberForAutoMount: true
+                )
+            } else if promptOnDriveConnect {
+                log("ui", "New external NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — showing plug-in R/W prompt")
+                plugInPromptController.show(drive: drive, viewModel: self, isAutoMounting: false)
+            }
         }
     }
 

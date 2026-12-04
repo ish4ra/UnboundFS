@@ -214,6 +214,19 @@ public final class DiskArbitrationMonitor: DriveMonitoring, @unchecked Sendable 
             availableBytes = UInt64(avail)
         }
 
+        var volumeUUID: String?
+        if let rawUUID = rawDict[kDADiskDescriptionVolumeUUIDKey as String] {
+            let cfVal = rawUUID as CFTypeRef
+            if CFGetTypeID(cfVal) == CFUUIDGetTypeID() {
+                let cfUUID = unsafeBitCast(cfVal, to: CFUUID.self)
+                if let cfStr = CFUUIDCreateString(kCFAllocatorDefault, cfUUID) {
+                    volumeUUID = cfStr as String
+                }
+            } else if let str = rawUUID as? String, !str.isEmpty {
+                volumeUUID = str
+            }
+        }
+
         let desc = DiskArbitrationDescription(
             bsdName: bsdName,
             volumeName: volumeName,
@@ -221,6 +234,7 @@ public final class DiskArbitrationMonitor: DriveMonitoring, @unchecked Sendable 
             mountPath: volumeURL?.path,
             mediaSize: mediaSize,
             availableBytes: availableBytes,
+            volumeUUID: volumeUUID,
             isInternal: isInternal,
             isRemovable: isRemovable || isEjectable,
             isWritable: isWritable,
@@ -245,6 +259,7 @@ public final class DiskArbitrationMonitor: DriveMonitoring, @unchecked Sendable 
                 isMediaWritable: baseDrive.isMediaWritable,
                 totalBytes: baseDrive.totalBytes,
                 availableBytes: baseDrive.availableBytes,
+                volumeUUID: baseDrive.volumeUUID,
                 safetyReport: report,
                 inspectionNote: nil
             )
@@ -261,8 +276,9 @@ public final class DiskArbitrationMonitor: DriveMonitoring, @unchecked Sendable 
             isMediaWritable: baseDrive.isMediaWritable,
             totalBytes: baseDrive.totalBytes,
             availableBytes: baseDrive.availableBytes,
+            volumeUUID: baseDrive.volumeUUID,
             safetyReport: nil,
-            inspectionNote: "Raw partition inspection of \(baseDrive.rawDevicePath) requires administrator authorization (Phase 3a). Safe read-only browsing and eject work immediately."
+            inspectionNote: "Raw partition inspection of \(baseDrive.rawDevicePath) requires administrator authorization. Safe read-only browsing and eject work immediately."
         )
     }
 

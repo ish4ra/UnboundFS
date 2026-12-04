@@ -48,4 +48,41 @@ final class ActiveMountDetectorTests: XCTestCase {
 
         XCTAssertTrue(mounts.isEmpty)
     }
+
+    func testLiveVsStaleMountFilteringWhenDeviceDisappears() {
+        final class StubRunner: ProcessRunning, @unchecked Sendable {
+            func run(executablePath: String, arguments: [String], environment: [String: String]) throws -> ProcessResult {
+                if executablePath == "/bin/ps" {
+                    return ProcessResult(
+                        exitCode: 0,
+                        stdout: """
+                        /Applications/UnboundFS.app/Contents/Resources/bin/ntfs-3g -o rw,openmacfuse_nfc=1 /dev/disk4s1 /Volumes/ESD-ISO
+                        /Applications/UnboundFS.app/Contents/Resources/bin/ntfs-3g -o rw,openmacfuse_nfc=1 /dev/disk5s1 /Volumes/ESD-ISO-2
+                        """
+                    )
+                }
+                return ProcessResult(
+                    exitCode: 0,
+                    stdout: """
+                    127.0.0.1:/ on /Volumes/ESD-ISO (nfs, nodev, nosuid)
+                    127.0.0.1:/ on /Volumes/ESD-ISO-2 (nfs, nodev, nosuid)
+                    """
+                )
+            }
+        }
+
+        let runner = StubRunner()
+        // Simulate disk4s1 was physically unplugged while disk5s1 is live
+        let live = ActiveOpenMacFUSEMountDetector.detectLiveMounts(
+            processRunner: runner,
+            deviceExists: { $0 == "disk5s1" }
+        )
+        let stale = ActiveOpenMacFUSEMountDetector.detectStaleMounts(
+            processRunner: runner,
+            deviceExists: { $0 == "disk5s1" }
+        )
+
+        XCTAssertEqual(live, [ActiveManagedMount(bsdName: "disk5s1", mountPoint: "/Volumes/ESD-ISO-2")])
+        XCTAssertEqual(stale, [ActiveManagedMount(bsdName: "disk4s1", mountPoint: "/Volumes/ESD-ISO")])
+    }
 }
