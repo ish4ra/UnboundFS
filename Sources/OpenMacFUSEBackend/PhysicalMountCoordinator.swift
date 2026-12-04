@@ -105,6 +105,10 @@ public struct PrivilegedToolPaths: Sendable, Equatable {
         URL(fileURLWithPath: installedHelperDir).appendingPathComponent("helper.fingerprint").path
     }
 
+    public var installedHelperVersionPath: String {
+        URL(fileURLWithPath: installedHelperDir).appendingPathComponent("helper.version").path
+    }
+
     /// Resolves bundled helpers inside `UnboundFS.app/Contents/Resources/bin/`.
     public static func fromAppBundle(_ bundle: Bundle = .main) -> PrivilegedToolPaths? {
         guard let resourceURL = bundle.resourceURL else { return nil }
@@ -336,9 +340,14 @@ public struct PhysicalMountCoordinator: Sendable {
         }
     }
 
+    /// Explicit schema version for the root-locked passwordless helper installed under
+    /// `/usr/local/libexec/unboundfs/`. Only incremented when the privileged script protocol
+    /// or bundled `ntfs-3g` changes in a way requiring a helper refresh — so regular app
+    /// updates never prompt the user for their Mac password again.
+    public static let helperSchemaVersion = "v2"
+
     /// Computes a deterministic 64-character SHA-256 fingerprint across the three bundled
-    /// privileged helper files so app updates automatically detect when the root-locked
-    /// helper under `/usr/local/libexec/unboundfs` needs a 1-time refresh.
+    /// privileged helper files.
     public func computeBundleHelperFingerprint() -> String? {
         guard let hScript = try? PureSHA256.hexDigest(ofFileAt: toolPaths.helperScriptPath),
               let hInspect = try? PureSHA256.hexDigest(ofFileAt: toolPaths.inspectBinaryPath),
@@ -349,7 +358,7 @@ public struct PhysicalMountCoordinator: Sendable {
     }
 
     /// Probes whether the root-locked passwordless helper is installed, authorized via
-    /// `/etc/sudoers.d/unboundfs` (`sudo -n`), and matches this app bundle's exact SHA-256.
+    /// `/etc/sudoers.d/unboundfs` (`sudo -n`), and matches `helperSchemaVersion`.
     public func passwordlessHelperStatus() -> PasswordlessHelperStatus {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: toolPaths.installedHelperScriptPath),
@@ -367,11 +376,10 @@ public struct PhysicalMountCoordinator: Sendable {
             return .notInstalled
         }
 
-        guard let installedFP = try? String(contentsOfFile: toolPaths.installedFingerprintPath, encoding: .utf8)
+        guard let installedVer = try? String(contentsOfFile: toolPaths.installedHelperVersionPath, encoding: .utf8)
             .trimmingCharacters(in: .whitespacesAndNewlines),
-              let bundleFP = computeBundleHelperFingerprint(),
-              !installedFP.isEmpty,
-              installedFP == bundleFP else {
+              !installedVer.isEmpty,
+              installedVer == Self.helperSchemaVersion else {
             return .outdated
         }
 
@@ -392,9 +400,6 @@ public struct PhysicalMountCoordinator: Sendable {
             }
             try verifyRequiredTools(requireNTFS3G: true)
         }
-        guard let fingerprint = computeBundleHelperFingerprint() else {
-            throw PhysicalMountCoordinatorError.missingBundledTool(path: toolPaths.helperScriptPath)
-        }
 
         let bundleBinDir = URL(fileURLWithPath: toolPaths.helperScriptPath).deletingLastPathComponent().path
         _ = try runViaAppleScriptAdmin(shellArgs: [
@@ -403,7 +408,7 @@ public struct PhysicalMountCoordinator: Sendable {
             "install",
             bundleBinDir,
             username,
-            fingerprint
+            Self.helperSchemaVersion
         ])
     }
 

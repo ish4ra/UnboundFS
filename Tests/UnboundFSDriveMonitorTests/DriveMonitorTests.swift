@@ -245,6 +245,18 @@ final class DriveMonitorTests: XCTestCase {
         XCTAssertTrue(matched.allowRecoverableV1Journal)
         XCTAssertFalse(store.isRemembered(differentDrive))
 
+        // Matches even if a transient DiskArbitration callback omits volumeUUID and mediaSize differs slightly
+        let transientWithoutUUID = DetectedDrive(
+            id: "disk19s1",
+            wholeDiskBSDName: "disk19",
+            volumeName: "ESD-ISO",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/ESD-ISO",
+            totalBytes: 15_450_000_000,
+            volumeUUID: nil
+        )
+        XCTAssertTrue(store.isRemembered(transientWithoutUUID))
+
         // Round-trip JSON persistence
         let encoded = try XCTUnwrap(store.encodeJSONData())
         var decoded = AutoMountDriveStore.decode(from: encoded)

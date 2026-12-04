@@ -316,10 +316,16 @@ case "$ACTION" in
 
         /bin/sync
         if /sbin/mount | grep -Fq " on ${MOUNT_POINT} "; then
-            /sbin/umount "$MOUNT_POINT"
+            if [[ -e "/dev/${WHOLE_DISK}" ]]; then
+                /sbin/umount "$MOUNT_POINT"
+            else
+                /sbin/umount -f "$MOUNT_POINT" >/dev/null 2>&1 || true
+            fi
         fi
         rmdir "$MOUNT_POINT" 2>/dev/null || true
-        /usr/sbin/diskutil eject "/dev/${WHOLE_DISK}" >/dev/null
+        if [[ -e "/dev/${WHOLE_DISK}" ]]; then
+            /usr/sbin/diskutil eject "/dev/${WHOLE_DISK}" >/dev/null
+        fi
         ;;
 
     cleanup-stale)

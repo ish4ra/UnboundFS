@@ -27,7 +27,7 @@ case "$ACTION" in
     install)
         BUNDLE_BIN_DIR="${2:?missing bundle bin dir}"
         TARGET_USER="${3:?missing target username}"
-        FINGERPRINT="${4:?missing helper fingerprint}"
+        HELPER_SCHEMA_VERSION="${4:?missing helper schema version}"
 
         if [[ ! "$TARGET_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
             echo "Refused invalid username: $TARGET_USER" >&2
@@ -37,8 +37,8 @@ case "$ACTION" in
             echo "Target user does not exist: $TARGET_USER" >&2
             exit 64
         fi
-        if [[ ! "$FINGERPRINT" =~ ^[a-fA-F0-9]{64}$ ]]; then
-            echo "Refused invalid SHA-256 fingerprint" >&2
+        if [[ ! "$HELPER_SCHEMA_VERSION" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+            echo "Refused invalid helper schema version" >&2
             exit 64
         fi
 
@@ -62,10 +62,10 @@ case "$ACTION" in
         /usr/bin/install -o root -g wheel -m 0755 "$SRC_INSPECT" "${INSTALL_DIR}/unboundfs-inspect"
         /usr/bin/install -o root -g wheel -m 0755 "$SRC_NTFS3G" "${INSTALL_DIR}/ntfs-3g"
 
-        TMP_FP="$(mktemp /tmp/unboundfs-fp.XXXXXX)"
-        printf '%s\n' "$FINGERPRINT" > "$TMP_FP"
-        /usr/bin/install -o root -g wheel -m 0644 "$TMP_FP" "${INSTALL_DIR}/helper.fingerprint"
-        rm -f "$TMP_FP"
+        TMP_VER="$(mktemp /tmp/unboundfs-ver.XXXXXX)"
+        printf '%s\n' "$HELPER_SCHEMA_VERSION" > "$TMP_VER"
+        /usr/bin/install -o root -g wheel -m 0644 "$TMP_VER" "${INSTALL_DIR}/helper.version"
+        rm -f "$TMP_VER" "$INSTALL_DIR/helper.fingerprint"
 
         # 2. Generate and strictly validate /etc/sudoers.d/unboundfs with visudo
         TMP_SUDOERS="$(mktemp /tmp/unboundfs-sudoers.XXXXXX)"
