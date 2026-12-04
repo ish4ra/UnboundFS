@@ -22,7 +22,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private enum DefaultsKeys {
         static let updateChannel = "UnboundFS.UpdateChannel"
         static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
-        static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMount"
+        static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMountV2"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
         static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
@@ -97,7 +97,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         if defaults.object(forKey: DefaultsKeys.openInFinderOnMount) != nil {
             self.openInFinderOnMount = defaults.bool(forKey: DefaultsKeys.openInFinderOnMount)
         } else {
-            self.openInFinderOnMount = true
+            self.openInFinderOnMount = false
         }
 
         if defaults.object(forKey: DefaultsKeys.promptOnDriveConnect) != nil {
@@ -990,13 +990,18 @@ final class UnboundFSAppViewModel: ObservableObject {
             plugInPromptController.dismiss(ifMatching: activePromptID)
         }
 
+        let readyForPromptDrives = drives.filter { drive in
+            let isPlaceholder = drive.volumeName.hasPrefix("NTFS Volume (") && !drive.isMounted && drive.volumeUUID == nil
+            return !isPlaceholder
+        }
+
         let newlyConnected = promptTracker.process(
-            drives: drives,
+            drives: readyForPromptDrives,
             activeManagedBSDs: Set(managedReadWriteMounts.keys)
         )
 
         if Date() < startupGraceDeadline {
-            for drive in drives {
+            for drive in readyForPromptDrives {
                 promptTracker.markPrompted(drive.id)
             }
             return
@@ -1007,11 +1012,15 @@ final class UnboundFSAppViewModel: ObservableObject {
            busyDriveID == nil {
             if let rememberedRule = autoMountStore.rule(for: drive),
                passwordlessStatus == .installedAndCurrent {
-                log("auto-mount", "Remembered NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — auto-enabling Read/Write (recoverV1=\(rememberedRule.allowRecoverableV1Journal))")
+                // Remembered drives auto-enable R/W seamlessly (including Windows Quick-Removal v1.1
+                // recovery if encountered, while BitLocker, dirty $Volume, active hiberfil.sys,
+                // and $LogFile v2.0 remain strictly hard-blocked).
+                let autoRecoverV1 = true
+                log("auto-mount", "Remembered NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — auto-enabling Read/Write (prevV1=\(rememberedRule.allowRecoverableV1Journal), recoverV1=\(autoRecoverV1))")
                 plugInPromptController.show(drive: drive, viewModel: self, isAutoMounting: true)
                 performRemountReadWrite(
                     drive,
-                    allowRecoverableV1Journal: rememberedRule.allowRecoverableV1Journal,
+                    allowRecoverableV1Journal: autoRecoverV1,
                     rememberForAutoMount: true
                 )
             } else if promptOnDriveConnect {

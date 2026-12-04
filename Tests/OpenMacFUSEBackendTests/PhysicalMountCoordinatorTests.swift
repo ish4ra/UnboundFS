@@ -222,7 +222,7 @@ final class PhysicalMountCoordinatorTests: XCTestCase {
         try writeExecutable(installedBin.appendingPathComponent("unboundfs-inspect"), contents: "inspect-bin-v1")
         try writeExecutable(installedBin.appendingPathComponent("ntfs-3g"), contents: "ntfs3g-bin-v1")
 
-        // Probe succeeds, but fingerprint file missing -> .outdated
+        // Probe succeeds, but helper.version file missing -> .outdated
         runner.handler = { exe, args in
             if exe == "/usr/bin/sudo" && args.last == "version" {
                 return ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_HELPER_OK\n")
@@ -231,8 +231,12 @@ final class PhysicalMountCoordinatorTests: XCTestCase {
         }
         XCTAssertEqual(coordinator.passwordlessHelperStatus(), .outdated)
 
-        // Write matching fingerprint -> .installedAndCurrent
-        try "\(fp)\n".write(toFile: paths.installedFingerprintPath, atomically: true, encoding: .utf8)
+        // Write matching helper schema version -> .installedAndCurrent
+        try "\(PhysicalMountCoordinator.helperSchemaVersion)\n".write(
+            toFile: paths.installedHelperVersionPath,
+            atomically: true,
+            encoding: .utf8
+        )
         XCTAssertEqual(coordinator.passwordlessHelperStatus(), .installedAndCurrent)
 
         // 4. Mount R/W routes via `/usr/bin/sudo -n` and NEVER invokes osascript
@@ -298,14 +302,14 @@ final class PhysicalMountCoordinatorTests: XCTestCase {
         XCTAssertEqual(inspected, cleanReport)
         XCTAssertTrue(runner.recordedCalls.contains(where: { $0.executable == "/usr/bin/osascript" }))
 
-        // 6. Install & Uninstall invoke unboundfs-passwordless-setup.sh via osascript
+        // 6. Install & Uninstall invoke unboundfs-passwordless-setup.sh via osascript with schema version
         runner.recordedCalls.removeAll()
         runner.handler = { _, _ in ProcessResult(exitCode: 0, stdout: "UNBOUNDFS_PASSWORDLESS=INSTALLED\n") }
         try coordinator.installPasswordlessHelper(forUsername: "ishara")
         let installCall = try XCTUnwrap(runner.recordedCalls.first)
         XCTAssertEqual(installCall.executable, "/usr/bin/osascript")
         XCTAssertTrue(installCall.arguments.joined(separator: " ").contains("unboundfs-passwordless-setup.sh"))
-        XCTAssertTrue(installCall.arguments.joined(separator: " ").contains(fp))
+        XCTAssertTrue(installCall.arguments.joined(separator: " ").contains(PhysicalMountCoordinator.helperSchemaVersion))
 
         runner.recordedCalls.removeAll()
         try coordinator.uninstallPasswordlessHelper()
