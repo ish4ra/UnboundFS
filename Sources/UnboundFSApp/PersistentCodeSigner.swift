@@ -226,8 +226,9 @@ struct PersistentCodeSigner: Sendable {
         return findExistingIdentitySHA1() ?? sha1
     }
 
-    /// Unlocks UnboundFS's isolated signing keychain, signs a staged `.app` bundle with the
-    /// persistent certificate and explicit stable designated requirement, and strictly verifies it.
+    /// Unlocks UnboundFS's isolated signing keychain, signs nested helpers and the outer `.app`
+    /// bundle with the persistent certificate and explicit stable designated requirement, and
+    /// strictly verifies the resulting bundle.
     func signAppBundle(at appPath: String, certificateSHA1: String) throws {
         guard let normalized = PersistentSigningParser.normalizeSHA1(certificateSHA1),
               let requirement = PersistentSigningParser.buildDesignatedRequirement(
@@ -245,12 +246,42 @@ struct PersistentCodeSigner: Sendable {
             ])
         }
 
+        // Temporarily prepend UnboundFS's isolated keychain to the user search list so
+        // Security.framework resolves the local signing identity cleanly, then restore.
+        let originalKeychains = currentUserKeychains()
+        if !originalKeychains.contains(keychainPath) {
+            _ = try? runTool("/usr/bin/security", args: ["list-keychains", "-d", "user", "-s", keychainPath] + originalKeychains)
+        }
+        defer {
+            if !originalKeychains.isEmpty && !originalKeychains.contains(keychainPath) {
+                _ = try? runTool("/usr/bin/security", args: ["list-keychains", "-d", "user", "-s"] + originalKeychains)
+            }
+        }
+
         // Remove any downloaded quarantine attributes before local signing.
         _ = try? runTool("/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", appPath])
 
+        // 1. Sign nested Mach-O helper binaries first so each keeps its own identifier.
+        let fm = FileManager.default
+        let binDir = URL(fileURLWithPath: appPath).appendingPathComponent("Contents/Resources/bin", isDirectory: true)
+        for helperName in ["unboundfs-inspect", "ntfs-3g"] {
+            let helperPath = binDir.appendingPathComponent(helperName).path
+            if fm.fileExists(atPath: helperPath) {
+                let helperSign = try runTool("/usr/bin/codesign", args: [
+                    "--force",
+                    "--sign", normalized.uppercased(),
+                    "--keychain", keychainPath,
+                    helperPath
+                ])
+                guard helperSign.exitCode == 0 else {
+                    throw PersistentCodeSignerError.signingFailed("Helper \(helperName): \(helperSign.stderr)")
+                }
+            }
+        }
+
+        // 2. Sign the outer .app bundle with explicit stable designated requirement (zero cdhash).
         let signRes = try runTool("/usr/bin/codesign", args: [
             "--force",
-            "--deep",
             "--sign", normalized.uppercased(),
             "--keychain", keychainPath,
             "--requirements", requirement,
@@ -273,6 +304,17 @@ struct PersistentCodeSigner: Sendable {
               PersistentSigningParser.extractDesignatedLeafSHA1(from: combined) == normalized else {
             throw PersistentCodeSignerError.verificationFailed("Designated requirement did not pin to certificate leaf \(normalized).")
         }
+    }
+
+    private func currentUserKeychains() -> [String] {
+        guard let res = try? runTool("/usr/bin/security", args: ["list-keychains", "-d", "user"]),
+              res.exitCode == 0 else {
+            return []
+        }
+        return res.stdout
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+            .filter { !$0.isEmpty }
     }
 
     /// Safely stages a copy of the currently running `UnboundFS.app`, signs it with the persistent

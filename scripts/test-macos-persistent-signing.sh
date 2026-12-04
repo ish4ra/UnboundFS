@@ -4,7 +4,7 @@
 # Live macOS 15 end-to-end verification of PersistentCodeSigner's exact workflow:
 #   1. Generates a self-signed Code Signing cert using Apple's /usr/bin/openssl
 #   2. Imports it into an isolated temporary macOS Keychain via /usr/bin/security
-#   3. Signs a copy of UnboundFS.app with explicit stable designated requirement
+#   3. Signs nested binaries then outer UnboundFS.app with stable designated requirement
 #   4. Verifies `codesign --verify --deep --strict` and confirms NO `cdhash` in DR
 #   5. Simulates a subsequent app update (mutating bundle content), re-signs with
 #      the same certificate, and proves the Designated Requirement is byte-identical!
@@ -27,17 +27,68 @@ KC_PATH="$WORK_DIR/test-signing.keychain-db"
 KC_PASS="ci-test-keychain-pass"
 COMMON_NAME="UnboundFS Local Signing"
 BUNDLE_ID="io.github.ish4ra.UnboundFS"
+ORIG_KEYCHAINS=()
+
+while IFS= read -r line; do
+    cleaned="$(printf '%s' "$line" | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')"
+    if [[ -n "$cleaned" ]]; then
+        ORIG_KEYCHAINS+=("$cleaned")
+    fi
+done < <(/usr/bin/security list-keychains -d user)
 
 cleanup() {
+    if [[ "${#ORIG_KEYCHAINS[@]}" -gt 0 ]]; then
+        /usr/bin/security list-keychains -d user -s "${ORIG_KEYCHAINS[@]}" >/dev/null 2>&1 || true
+    fi
     /usr/bin/security delete-keychain "$KC_PATH" >/dev/null 2>&1 || true
     rm -rf "$WORK_DIR"
 }
 trap cleanup EXIT
 
+run_checked() {
+    local label="$1"
+    shift
+    local out_file="$WORK_DIR/step.out"
+    set +e
+    "$@" >"$out_file" 2>&1
+    local rc=$?
+    set -e
+    if [[ "$rc" -ne 0 ]]; then
+        local compact
+        compact="$(tr '\n' ' ' < "$out_file" | cut -c1-800)"
+        echo "::error::[${label}] failed (rc=${rc}): ${compact}"
+        cat "$out_file" >&2
+        exit "$rc"
+    fi
+    cat "$out_file"
+}
+
+sign_app_bundle() {
+    local app_dir="$1"
+    local sha1_upper="$2"
+    local req="$3"
+
+    # Sign nested Mach-O helper binaries first without overriding their own identifiers
+    for helper in "$app_dir/Contents/Resources/bin/unboundfs-inspect" "$app_dir/Contents/Resources/bin/ntfs-3g"; do
+        if [[ -f "$helper" ]]; then
+            run_checked "codesign helper $(basename "$helper")" \
+                /usr/bin/codesign --force --sign "$sha1_upper" --keychain "$KC_PATH" "$helper"
+        fi
+    done
+
+    # Sign the outer app bundle with explicit stable designated requirement (zero cdhash)
+    run_checked "codesign app $(basename "$app_dir")" \
+        /usr/bin/codesign --force --sign "$sha1_upper" --keychain "$KC_PATH" --requirements "$req" "$app_dir"
+
+    run_checked "codesign verify $(basename "$app_dir")" \
+        /usr/bin/codesign --verify --deep --strict "$app_dir"
+}
+
 echo "==> [1/5] Creating isolated temporary macOS keychain..."
-/usr/bin/security create-keychain -p "$KC_PASS" "$KC_PATH"
-/usr/bin/security set-keychain-settings -lut 3600 "$KC_PATH"
-/usr/bin/security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+run_checked "create-keychain" /usr/bin/security create-keychain -p "$KC_PASS" "$KC_PATH"
+run_checked "set-keychain-settings" /usr/bin/security set-keychain-settings -lut 3600 "$KC_PATH"
+run_checked "unlock-keychain" /usr/bin/security unlock-keychain -p "$KC_PASS" "$KC_PATH"
+run_checked "list-keychains" /usr/bin/security list-keychains -d user -s "$KC_PATH" ${ORIG_KEYCHAINS[@]+"${ORIG_KEYCHAINS[@]}"}
 
 echo "==> [2/5] Generating self-signed Code Signing cert via /usr/bin/openssl..."
 cat > "$WORK_DIR/openssl.cnf" <<EOF
@@ -55,7 +106,7 @@ keyUsage = critical, digitalSignature
 extendedKeyUsage = critical, codeSigning
 EOF
 
-/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+run_checked "openssl req" /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
     -keyout "$WORK_DIR/key.pem" \
     -out "$WORK_DIR/cert.pem" \
     -days 7300 \
@@ -66,29 +117,31 @@ SHA1_UPPER="$(/usr/bin/openssl x509 -in "$WORK_DIR/cert.pem" -noout -fingerprint
 SHA1_LOWER="$(printf '%s' "$SHA1_UPPER" | tr '[:upper:]' '[:lower:]')"
 echo "    Cert SHA-1: $SHA1_LOWER"
 
-/usr/bin/openssl pkcs12 -export \
+run_checked "openssl pkcs12" /usr/bin/openssl pkcs12 -export \
     -inkey "$WORK_DIR/key.pem" \
     -in "$WORK_DIR/cert.pem" \
     -out "$WORK_DIR/identity.p12" \
     -passout "pass:p12secret" \
     -name "$COMMON_NAME"
 
-/usr/bin/security import "$WORK_DIR/identity.p12" \
+run_checked "security import" /usr/bin/security import "$WORK_DIR/identity.p12" \
     -k "$KC_PATH" \
     -P "p12secret" \
     -T /usr/bin/codesign \
     -T /usr/bin/security \
     -A
 
-/usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH" >/dev/null
+run_checked "set-key-partition-list" /usr/bin/security set-key-partition-list \
+    -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KC_PATH"
+
+run_checked "find-identity" /usr/bin/security find-identity -p codesigning "$KC_PATH"
 
 echo "==> [3/5] Signing v1 copy of UnboundFS.app with stable designated requirement..."
 APP_V1="$WORK_DIR/UnboundFS-v1.app"
 /usr/bin/ditto "$APP_SRC" "$APP_V1"
 REQ="=designated => identifier \"${BUNDLE_ID}\" and certificate leaf = H\"${SHA1_LOWER}\""
 
-/usr/bin/codesign --force --deep --sign "$SHA1_UPPER" --keychain "$KC_PATH" --requirements "$REQ" "$APP_V1"
-/usr/bin/codesign --verify --deep --strict "$APP_V1"
+sign_app_bundle "$APP_V1" "$SHA1_UPPER" "$REQ"
 
 DR_V1="$(/usr/bin/codesign -d -r - "$APP_V1" 2>&1 | grep '^designated =>')"
 echo "    v1 DR: $DR_V1"
@@ -107,8 +160,7 @@ APP_V2="$WORK_DIR/UnboundFS-v2.app"
 /usr/bin/ditto "$APP_SRC" "$APP_V2"
 printf 'simulated-v2-release\n' > "$APP_V2/Contents/Resources/update-marker.txt"
 
-/usr/bin/codesign --force --deep --sign "$SHA1_UPPER" --keychain "$KC_PATH" --requirements "$REQ" "$APP_V2"
-/usr/bin/codesign --verify --deep --strict "$APP_V2"
+sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
 
 DR_V2="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
 echo "    v2 DR: $DR_V2"
