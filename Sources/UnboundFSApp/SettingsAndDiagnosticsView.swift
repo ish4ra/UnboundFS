@@ -319,6 +319,16 @@ struct SettingsAndDiagnosticsView: View {
             .toggleStyle(ShearEmberToggleStyle())
 
             Toggle(isOn: Binding(
+                get: { viewModel.showActiveDrivesOnDesktop },
+                set: { viewModel.setShowActiveDrivesOnDesktop($0) }
+            )) {
+                Text("Show active R/W drives on Desktop")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+            }
+            .toggleStyle(ShearEmberToggleStyle())
+
+            Toggle(isOn: Binding(
                 get: { viewModel.openInFinderOnMount },
                 set: { viewModel.setOpenInFinderOnMount($0) }
             )) {

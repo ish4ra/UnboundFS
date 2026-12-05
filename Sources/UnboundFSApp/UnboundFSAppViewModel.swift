@@ -24,13 +24,18 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let checkUpdatesOnLaunch = "UnboundFS.CheckUpdatesOnLaunch"
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMountV2"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
+        static let showActiveDrivesOnDesktop = "UnboundFS.ShowActiveDrivesOnDesktop"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
         static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
         static let rememberedAutoMountDrives = "UnboundFS.RememberedAutoMountDrives"
     }
 
     @Published private(set) var drives: [DetectedDrive] = []
-    @Published private(set) var managedReadWriteMounts: [String: ManagedReadWriteMount] = [:]
+    @Published private(set) var managedReadWriteMounts: [String: ManagedReadWriteMount] = [:] {
+        didSet {
+            syncDesktopShortcuts()
+        }
+    }
     @Published private(set) var inspectedReportsByBSD: [String: VolumeSafetyReport] = [:]
     @Published private(set) var inspectedImageReport: VolumeSafetyReport?
     @Published private(set) var busyDriveID: String?
@@ -39,6 +44,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var checkUpdatesOnLaunch: Bool
     @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var promptOnDriveConnect: Bool
+    @Published private(set) var showActiveDrivesOnDesktop: Bool
     @Published private(set) var autoMountStore: AutoMountDriveStore = AutoMountDriveStore()
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
@@ -64,6 +70,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let codeSigner = PersistentCodeSigner()
     private let logger = DiagnosticsLogger(maxEntries: 500)
     private let plugInPromptController = DrivePlugInPromptWindowController()
+    private let desktopShortcuts = DesktopVolumeShortcutManager()
     private var promptTracker = NewDrivePromptTracker()
     private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
@@ -106,6 +113,12 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.promptOnDriveConnect = true
         }
 
+        if defaults.object(forKey: DefaultsKeys.showActiveDrivesOnDesktop) != nil {
+            self.showActiveDrivesOnDesktop = defaults.bool(forKey: DefaultsKeys.showActiveDrivesOnDesktop)
+        } else {
+            self.showActiveDrivesOnDesktop = true
+        }
+
         if let savedAutoMountData = defaults.data(forKey: DefaultsKeys.rememberedAutoMountDrives) {
             self.autoMountStore = AutoMountDriveStore.decode(from: savedAutoMountData)
         }
@@ -126,6 +139,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             )
             self.promptTracker.markPrompted(active.bsdName)
         }
+        syncDesktopShortcuts()
         installSleepWakeObservers()
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
@@ -179,6 +193,23 @@ final class UnboundFSAppViewModel: ObservableObject {
             plugInPromptController.dismiss()
         }
         log("settings", "Prompt on external NTFS plug-in set to \(enabled)")
+    }
+
+    func setShowActiveDrivesOnDesktop(_ enabled: Bool) {
+        showActiveDrivesOnDesktop = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKeys.showActiveDrivesOnDesktop)
+        syncDesktopShortcuts()
+        log("settings", "Show active R/W drives on Desktop set to \(enabled)")
+    }
+
+    private func syncDesktopShortcuts() {
+        let activeMountPoints = Set(managedReadWriteMounts.values.map(\.mountPoint))
+        desktopShortcuts.syncShortcuts(
+            activeMountPoints: activeMountPoints,
+            enabled: showActiveDrivesOnDesktop
+        ) { [weak self] message in
+            self?.log("desktop", message)
+        }
     }
 
     func dismissPasswordlessSetupBanner() {
@@ -597,6 +628,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                             safetyReport: report
                         )
                         self.inspectedReportsByBSD[drive.id] = report
+                        self.mergeManagedMountsIntoDriveList()
                         self.needsFullDiskAccessPrompt = false
                         self.pendingJournalRecoveryDrive = nil
                         if rememberForAutoMount {
@@ -1118,27 +1150,45 @@ final class UnboundFSAppViewModel: ObservableObject {
     private func mergeManagedMountsIntoDriveList() {
         var byID: [String: DetectedDrive] = Dictionary(uniqueKeysWithValues: drives.map { ($0.id, $0) })
 
-        // Ensure every active OpenMacFUSE R/W mount remains visible in the UI even if
-        // Apple's built-in NTFS driver has unmounted it and the app was restarted.
-        for (bsdName, managed) in managedReadWriteMounts where byID[bsdName] == nil {
+        // Ensure every active OpenMacFUSE R/W mount remains visible in the UI with live
+        // free-space metrics even when Apple's built-in NTFS driver unmounted it.
+        for (bsdName, managed) in managedReadWriteMounts {
             let mountURL = URL(fileURLWithPath: managed.mountPoint)
             let vals = try? mountURL.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityKey])
-            let totalBytes = vals?.volumeTotalCapacity.map { UInt64(max(0, $0)) }
-            let availBytes = vals?.volumeAvailableCapacity.map { UInt64(max(0, $0)) }
+            let liveTotalBytes = vals?.volumeTotalCapacity.map { UInt64(max(0, $0)) }
+            let liveAvailBytes = vals?.volumeAvailableCapacity.map { UInt64(max(0, $0)) }
 
-            byID[bsdName] = DetectedDrive(
-                id: bsdName,
-                wholeDiskBSDName: DiskArbitrationDescriptionParser.wholeDiskName(from: bsdName),
-                volumeName: mountURL.lastPathComponent,
-                filesystemKindName: "ntfs",
-                mountPoint: managed.mountPoint,
-                isInternal: false,
-                isRemovable: true,
-                isMediaWritable: true,
-                totalBytes: totalBytes,
-                availableBytes: availBytes,
-                safetyReport: managed.safetyReport
-            )
+            if let existing = byID[bsdName] {
+                byID[bsdName] = DetectedDrive(
+                    id: existing.id,
+                    wholeDiskBSDName: existing.wholeDiskBSDName,
+                    volumeName: existing.volumeName,
+                    filesystemKindName: existing.filesystemKindName,
+                    mountPoint: managed.mountPoint,
+                    isInternal: existing.isInternal,
+                    isRemovable: existing.isRemovable,
+                    isMediaWritable: existing.isMediaWritable,
+                    totalBytes: liveTotalBytes ?? existing.totalBytes,
+                    availableBytes: liveAvailBytes ?? existing.availableBytes,
+                    volumeUUID: existing.volumeUUID,
+                    safetyReport: managed.safetyReport ?? existing.safetyReport,
+                    inspectionNote: existing.inspectionNote
+                )
+            } else {
+                byID[bsdName] = DetectedDrive(
+                    id: bsdName,
+                    wholeDiskBSDName: DiskArbitrationDescriptionParser.wholeDiskName(from: bsdName),
+                    volumeName: mountURL.lastPathComponent,
+                    filesystemKindName: "ntfs",
+                    mountPoint: managed.mountPoint,
+                    isInternal: false,
+                    isRemovable: true,
+                    isMediaWritable: true,
+                    totalBytes: liveTotalBytes,
+                    availableBytes: liveAvailBytes,
+                    safetyReport: managed.safetyReport
+                )
+            }
         }
 
         drives = byID.values.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }

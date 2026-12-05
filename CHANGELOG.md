@@ -2,6 +2,17 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.9] — Zero `127.0.0.1` Sidebar Clutter, Auto Desktop Drive Icons & Live R/W Free Space
+
+### Added
+- **Zero `127.0.0.1` Finder Sidebar Clutter (`-o nobrowse`):** Mounts OpenMacFUSE NFSv4.0 volumes with `nobrowse` (`helperSchemaVersion = v4`) so macOS Finder never displays a confusing `127.0.0.1` computer icon under Locations — works automatically for every user with zero Finder settings changes.
+- **Automatic Native Desktop Drive Icons (`DesktopVolumeShortcutManager`):** Active R/W NTFS drives automatically appear right on your Desktop (`~/Desktop/<VolumeName>`) with Apple's native External Drive icon for instant double-click and drag-and-drop access (and Open/Save dialog access via Desktop), and are strictly auto-removed on Eject, Disable R/W, Quit, or unplug (toggleable in **Settings → Show active R/W drives on Desktop**).
+
+### Fixed
+- **Live Free-Space Capacity Bar in R/W Mode:** Active OpenMacFUSE R/W drive cards now query live `availableBytes` / `totalBytes` directly from the mounted `/Volumes/<name>` path, displaying real `XX.X GB available` metrics instead of only total capacity.
+
+---
+
 ## [0.2.0-beta.8] — Full-App UI Layout Overhaul & Zero-Password Resource Busy Fix
 
 ### Fixed
