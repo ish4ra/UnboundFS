@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="220" height="62" viewBox="0 0 220 62" role="img" aria-label="Install with Homebrew">
+  <defs>
+    <linearGradient id="bg-brew" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#14161A"/>
+      <stop offset="100%" stop-color="#0A0B0D"/>
+    </linearGradient>
+    <linearGradient id="beer-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FBB040"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="0.75" y="0.75" width="218.5" height="60.5" rx="11" fill="url(#bg-brew)" stroke="#3D424C" stroke-width="1.5"/>
+  <!-- Crisp Homebrew beer mug mark -->
+  <g transform="translate(21, 12)">
+    <!-- Mug handle -->
+    <path d="M24 14h4.2c2.1 0 3.8 1.7 3.8 3.8v6.4c0 2.1-1.7 3.8-3.8 3.8H24" fill="none" stroke="#E5A23C" stroke-width="2.6" stroke-linecap="round"/>
+    <!-- Mug body -->
+    <rect x="5" y="11" width="19" height="23" rx="3" fill="url(#beer-fill)" stroke="#F5C065" stroke-width="1.2"/>
+    <!-- Vertical flutes -->
+    <line x1="10.2" y1="15.5" x2="10.2" y2="29.5" stroke="#9A4E04" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="14.5" y1="15.5" x2="14.5" y2="29.5" stroke="#9A4E04" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
+    <line x1="18.8" y1="15.5" x2="18.8" y2="29.5" stroke="#9A4E04" stroke-opacity="0.45" stroke-width="1.6" stroke-linecap="round"/>
+    <!-- Foam top -->
+    <path d="M4.5 11.5c0-2.6 2-4.6 4.6-4.6.8 0 1.6.2 2.2.6.9-1.5 2.5-2.5 4.4-2.5 2.4 0 4.4 1.6 4.9 3.8.5-.2 1-.3 1.5-.3 2.1 0 3.7 1.5 3.7 3.5 0 1.4-.9 2.5-2.1 2.9-.7.2-1.4.1-2-.2-.5.8-1.4 1.3-2.5 1.3-.9 0-1.7-.4-2.3-1-.6.6-1.5 1-2.4 1s-1.8-.4-2.4-1c-.6.6-1.4 1-2.3 1-1.2 0-2.2-.6-2.7-1.5-.2.1-.5.1-.8.1-1.1 0-1.8-1.3-1.8-3.1z" fill="#FBFBFC"/>
+  </g>
+  <!-- Typography -->
+  <text x="64" y="25.5" fill="#A6ACB6" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="10.2" font-weight="600" letter-spacing="0.9">INSTALL WITH</text>
+  <text x="64" y="46.5" fill="#FBFBFC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Helvetica, Arial, sans-serif" font-size="21.5" font-weight="700" letter-spacing="-0.3">Homebrew</text>
+</svg>
