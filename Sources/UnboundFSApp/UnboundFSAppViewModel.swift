@@ -50,6 +50,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var appearanceMode: AppAppearanceMode
     @Published private(set) var appIconChoice: AppIconChoice
     @Published private(set) var resolvedAppIconVariant: AppIconManager.ResolvedVariant = .dark
+    @Published private(set) var isUpdatingAppIcon: Bool = false
     @Published private(set) var autoMountStore: AutoMountDriveStore = AutoMountDriveStore()
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
@@ -77,6 +78,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let plugInPromptController = DrivePlugInPromptWindowController()
     private let desktopShortcuts = DesktopVolumeShortcutManager()
     private let appIconManager = AppIconManager()
+    private var appIconSyncGeneration: Int = 0
     private var promptTracker = NewDrivePromptTracker()
     private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
@@ -160,7 +162,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             )
             self.promptTracker.markPrompted(active.bsdName)
         }
-        self.resolvedAppIconVariant = appIconManager.resolveVariant(
+        self.resolvedAppIconVariant = AppIconManager.resolveVariant(
             iconChoice: self.appIconChoice,
             appearanceMode: self.appearanceMode
         )
@@ -252,10 +254,47 @@ final class UnboundFSAppViewModel: ObservableObject {
             app.appearance = appearanceMode.nsAppearance
         }
         plugInPromptController.updateAppearance(appearanceMode.nsAppearance)
-        resolvedAppIconVariant = appIconManager.applyIcon(
+        resolvedAppIconVariant = appIconManager.applyRunningAppIcon(
             iconChoice: appIconChoice,
             appearanceMode: appearanceMode
         )
+        syncBundledAppIconIfNeeded()
+    }
+
+    private func syncBundledAppIconIfNeeded() {
+        guard persistentSigningStatus.isActive else { return }
+        let targetIconName = resolvedAppIconVariant.bundleIconFileName
+        let bundlePath = Bundle.main.bundlePath
+        if PersistentCodeSigner.currentBundleIconFile(forAppAt: bundlePath) == targetIconName {
+            return
+        }
+
+        appIconSyncGeneration += 1
+        let generation = appIconSyncGeneration
+        isUpdatingAppIcon = true
+        let signer = codeSigner
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let updated = try signer.applyBundledIconToCurrentApp(iconName: targetIconName)
+                await MainActor.run {
+                    if self.appIconSyncGeneration == generation {
+                        self.isUpdatingAppIcon = false
+                    }
+                    if updated {
+                        NSWorkspace.shared.noteFileSystemChanged(bundlePath)
+                        self.log("appearance", "Updated .app bundle icon cleanly to \(targetIconName).icns (Persistent App Identity intact)")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if self.appIconSyncGeneration == generation {
+                        self.isUpdatingAppIcon = false
+                    }
+                    self.log("appearance", "Skipped .app bundle icon swap: \(error)")
+                }
+            }
+        }
     }
 
     private func syncDesktopShortcuts() {
@@ -369,6 +408,9 @@ final class UnboundFSAppViewModel: ObservableObject {
             let status = signer.currentStatus(forAppAt: bundlePath)
             await MainActor.run {
                 self.persistentSigningStatus = status
+                if status.isActive {
+                    self.syncBundledAppIconIfNeeded()
+                }
             }
         }
     }

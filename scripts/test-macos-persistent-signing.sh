@@ -171,33 +171,26 @@ if [[ "$DR_V1" != "$DR_V2" ]]; then
     exit 1
 fi
 
-echo "==> [6/6] Verifying Light/Dark icon assets & NSWorkspace.setIcon preserve codesign..."
+echo "==> [6/6] Verifying Light/Dark .icns assets & CFBundleIconFile swap preserve strict codesign + DR..."
+test -f "$APP_V2/Contents/Resources/AppIcon.icns"
+test -f "$APP_V2/Contents/Resources/AppIcon-dark.icns"
 test -f "$APP_V2/Contents/Resources/AppIcon-light.png"
 test -f "$APP_V2/Contents/Resources/AppIcon-dark.png"
-UNBOUNDFS_TEST_APP="$APP_V2" /usr/bin/swift -e '
-import AppKit
-import Foundation
-guard let appPath = ProcessInfo.processInfo.environment["UNBOUNDFS_TEST_APP"] else { exit(1) }
-let iconPath = appPath + "/Contents/Resources/AppIcon-dark.png"
-guard let img = NSImage(contentsOfFile: iconPath) else { exit(2) }
-guard NSWorkspace.shared.setIcon(img, forFile: appPath, options: []) else { exit(3) }
-'
-run_checked "codesign verify after dark icon apply" \
-    /usr/bin/codesign --verify --deep --strict "$APP_V2"
 
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon-dark" "$APP_V2/Contents/Info.plist"
+sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
 DR_V2_AFTER_DARK="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
 if [[ "$DR_V2_AFTER_DARK" != "$DR_V1" ]]; then
-    echo "::error::Designated requirement drifted after dark icon apply! [$DR_V2_AFTER_DARK]"
+    echo "::error::Designated requirement drifted after Dark icon swap! [$DR_V2_AFTER_DARK]"
     exit 1
 fi
 
-UNBOUNDFS_TEST_APP="$APP_V2" /usr/bin/swift -e '
-import AppKit
-import Foundation
-guard let appPath = ProcessInfo.processInfo.environment["UNBOUNDFS_TEST_APP"] else { exit(1) }
-guard NSWorkspace.shared.setIcon(nil, forFile: appPath, options: []) else { exit(4) }
-'
-run_checked "codesign verify after light icon restore" \
-    /usr/bin/codesign --verify --deep --strict "$APP_V2"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "$APP_V2/Contents/Info.plist"
+sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
+DR_V2_AFTER_LIGHT="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
+if [[ "$DR_V2_AFTER_LIGHT" != "$DR_V1" ]]; then
+    echo "::error::Designated requirement drifted after Light icon restore! [$DR_V2_AFTER_LIGHT]"
+    exit 1
+fi
 
-echo "PASS: Persistent local code signing & Light/Dark custom app icon round-trip verified on macOS 15 — DR is byte-identical (zero cdhash)!"
+echo "PASS: Persistent local code signing & Light/Dark CFBundleIconFile swap verified on macOS 15 — zero detritus, strict codesign pass, byte-identical DR!"

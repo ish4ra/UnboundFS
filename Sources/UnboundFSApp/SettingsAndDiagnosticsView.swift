@@ -110,10 +110,25 @@ struct SettingsAndDiagnosticsView: View {
                 }
             }
 
-            Text("Switches both the UnboundFS interface and the macOS app icon in Finder & Applications without affecting Full Disk Access.")
-                .font(.system(size: 10.2))
-                .foregroundStyle(ShearTheme.steel)
-                .fixedSize(horizontal: false, vertical: true)
+            if viewModel.isUpdatingAppIcon {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .controlSize(.small)
+                        .scaleEffect(0.7)
+                    Text("Updating macOS .app icon…")
+                        .font(.system(size: 10.4))
+                        .foregroundStyle(ShearTheme.silver)
+                }
+            }
+
+            Text(
+                viewModel.persistentSigningStatus.isActive
+                    ? "Updates both the UnboundFS interface and the macOS .app icon in Finder & Applications without resetting Full Disk Access."
+                    : "Theme updates instantly. Enable Persistent App Identity below to also switch the Finder & Applications .app icon without resetting Full Disk Access."
+            )
+            .font(.system(size: 10.2))
+            .foregroundStyle(ShearTheme.steel)
+            .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
