@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Download Latest Release (Universal DMG)
+    url: https://github.com/ish4ra/UnboundFS/releases
+    about: Download the latest Universal Apple Silicon + Intel macOS DMG and SHA-256 checksum.
+  - name: Setup, Gatekeeper & FAQ Guide
+    url: https://github.com/ish4ra/UnboundFS#installation-universal-apple-silicon--intel
+    about: Step-by-step installation, Homebrew tap, Gatekeeper notes, and clean uninstall guide.

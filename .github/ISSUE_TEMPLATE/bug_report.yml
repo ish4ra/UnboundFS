@@ -1,0 +1,63 @@
+name: Bug Report
+description: Report a bug, mount error, or UI issue in UnboundFS
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping test **UnboundFS**!
+        Before submitting, please open **UnboundFS → Settings → Copy Diagnostics Log** — it generates a sanitized troubleshooting report (zero passwords or secrets).
+
+  - type: input
+    id: version
+    attributes:
+      label: UnboundFS Version
+      description: Shown under the UNBOUNDFS title in the menu bar popover.
+      placeholder: "e.g. v0.2.0-beta.8"
+    validations:
+      required: true
+
+  - type: input
+    id: macos
+    attributes:
+      label: macOS Version & Mac Architecture
+      description: Apple Silicon (M1/M2/M3/M4) or Intel, plus exact macOS version.
+      placeholder: "e.g. macOS 15.6.1 Sequoia (Apple Silicon M1)"
+    validations:
+      required: true
+
+  - type: input
+    id: drive
+    attributes:
+      label: External NTFS Drive Details
+      description: USB flash drive / external SSD / HDD, approximate size, and whether it was last used on Windows 10/11.
+      placeholder: "e.g. 64 GB USB 3.0 flash drive, last used on Windows 11"
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened?
+      description: Describe the issue and exact steps to reproduce it.
+      placeholder: "1. Plugged in NTFS drive...\n2. Clicked Enable R/W...\n3. Saw..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics Log (Settings → Copy Diagnostics Log)
+      description: Paste the sanitized output from Settings → Copy Diagnostics Log (no passwords or tokens are included).
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Quick Checks
+      options:
+        - label: Full Disk Access is enabled for UnboundFS in System Settings → Privacy & Security → Full Disk Access
+        - label: The drive was NOT encrypted with BitLocker or hibernated with Windows Fast Startup

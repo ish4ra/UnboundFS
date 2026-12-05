@@ -1,0 +1,21 @@
+name: Feature Request
+description: Suggest a UX improvement, safety feature, or future filesystem support
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or workflow would this improve?
+      description: Describe the use case you have in mind.
+      placeholder: "e.g. Support for Linux ext4 drives or a keyboard shortcut to eject all drives..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed Solution
+      description: How would you expect this to work in UnboundFS?
+    validations:
+      required: false

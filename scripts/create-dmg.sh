@@ -56,21 +56,24 @@ UnboundFS ${VERSION} — Storage without boundaries.
 
 1. Drag UnboundFS.app into the Applications folder.
 
-2. First Launch & One-Time Permissions on macOS 15 Sequoia:
+2. First Launch & One-Time Permissions on macOS 14/15:
    - Open UnboundFS from Applications.
-   - If macOS Gatekeeper blocks the free ad-hoc build, open:
+   - If macOS Gatekeeper blocks the free unsigned build, open:
      System Settings -> Privacy & Security -> scroll down -> click "Open Anyway".
-   - Grant Full Disk Access so UnboundFS can safely inspect raw NTFS partitions:
-     System Settings -> Privacy & Security -> Full Disk Access -> toggle UnboundFS ON
-     (then Quit & Reopen UnboundFS; after an in-app update, toggle it OFF and back ON).
+   - If macOS Sequoia says "UnboundFS is damaged", clear quarantine once in Terminal:
+       xattr -cr /Applications/UnboundFS.app
+   - Inside UnboundFS:
+     a) Click "Lock App Identity & Relaunch (1-Time)" so updates keep Full Disk Access.
+     b) Grant Full Disk Access: System Settings -> Privacy & Security -> Full Disk Access
+        -> toggle UnboundFS ON -> Quit & Reopen.
+     c) Optional: Enable "Passwordless Mode (1-Time)" for zero-password mounts/ejects.
    - UnboundFS appears as a monochrome Shear icon in your macOS menu bar.
 
 3. Using an External Windows NTFS Drive:
    - Plug in your NTFS drive; macOS mounts it Read-Only by default.
-   - Click the UnboundFS menu bar icon -> "Enable R/W" -> confirm.
+   - Use the floating Shear HUD or menu bar icon -> "Enable Read/Write".
    - UnboundFS inspects the drive strictly read-only first (blocking Windows
-     Fast Startup / hiberfil.sys, dirty volumes, unclean journals, or BitLocker).
-   - Enter your macOS administrator password (and allow "network volumes" once).
+     Fast Startup / hiberfil.sys, dirty volumes, unclean v2.0 journals, or BitLocker).
    - Always click "Eject" or "Disable R/W" in UnboundFS before unplugging the drive.
 
 4. Safety & License:
