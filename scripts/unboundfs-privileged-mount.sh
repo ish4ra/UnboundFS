@@ -341,7 +341,10 @@ case "$ACTION" in
         export OPENMACFUSE_LOG="/tmp/unboundfs-openmacfuse.log"
         touch "$OPENMACFUSE_LOG" && chmod 644 "$OPENMACFUSE_LOG" || true
 
-        MOUNT_OPTS="rw,${NTFS3G_RECOVER_OPT}windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=${SAFE_VOLNAME}"
+        # Mount with `nobrowse` so macOS Finder does not show the internal `127.0.0.1`
+        # loopback NFSv4.0 server in the Locations sidebar; UnboundFS displays the active
+        # drive cleanly on the user's Desktop with a native external-drive icon instead.
+        MOUNT_OPTS="rw,nobrowse,${NTFS3G_RECOVER_OPT}windows_names,noatime,uid=${MOUNT_UID},gid=${MOUNT_GID},openmacfuse_nfc=1,openmacfuse_case=insensitive,volname=${SAFE_VOLNAME}"
         if ! NTFS3G_ERR="$("$NTFS3G_BIN" -o "$MOUNT_OPTS" "/dev/${BSD_NAME}" "$MOUNT_POINT" 2>&1)"; then
             rmdir "$MOUNT_POINT" 2>/dev/null || true
             # Attempt to restore macOS read-only mount on failure

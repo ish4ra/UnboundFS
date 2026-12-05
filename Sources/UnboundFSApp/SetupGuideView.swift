@@ -34,7 +34,7 @@ struct SetupGuideView: View {
             guideCard(
                 icon: "checkmark.shield.fill",
                 title: "1. No Kext · No SIP Disable",
-                body: "UnboundFS runs entirely in user space using OpenMacFUSE (in-process localhost NFSv4.0 on 127.0.0.1) + ntfs-3g 2026.11.30. You never need to disable System Integrity Protection or enable Reduced Security. While an R/W drive is mounted, macOS Finder may show \"127.0.0.1\" under Locations — it disappears automatically on Eject/Disable R/W (or you can hide it anytime via Finder → Settings → Sidebar → uncheck Connected servers)."
+                body: "UnboundFS runs entirely in user space using OpenMacFUSE (in-process localhost NFSv4.0 with nobrowse) + ntfs-3g 2026.11.30. You never need to disable System Integrity Protection or enable Reduced Security. Active R/W drives appear directly on your Desktop with a native drive icon and clear automatically when ejected."
             )
 
             VStack(alignment: .leading, spacing: 6) {

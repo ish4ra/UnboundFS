@@ -358,7 +358,7 @@ public struct PhysicalMountCoordinator: Sendable {
     /// `/usr/local/libexec/unboundfs/`. Only incremented when the privileged script protocol
     /// or bundled `ntfs-3g` changes in a way requiring a helper refresh — so regular app
     /// updates never prompt the user for their Mac password again.
-    public static let helperSchemaVersion = "v3"
+    public static let helperSchemaVersion = "v4"
 
     /// Computes a deterministic 64-character SHA-256 fingerprint across the three bundled
     /// privileged helper files.
