@@ -68,6 +68,7 @@ final class DrivePlugInPromptWindowController {
         if let existing = panel {
             let hosting = NSHostingView(rootView: rootView)
             hosting.sizingOptions = []
+            existing.appearance = viewModel.appearanceMode.nsAppearance
             existing.contentView = hosting
             positionTopRight(existing, preferredHeight: nil)
             existing.orderFrontRegardless()
@@ -91,11 +92,16 @@ final class DrivePlugInPromptWindowController {
         newPanel.isMovableByWindowBackground = false
         newPanel.hidesOnDeactivate = false
         newPanel.becomesKeyOnlyIfNeeded = true
+        newPanel.appearance = viewModel.appearanceMode.nsAppearance
         newPanel.contentView = hosting
 
         positionTopRight(newPanel, preferredHeight: nil)
         newPanel.orderFrontRegardless()
         self.panel = newPanel
+    }
+
+    func updateAppearance(_ appearance: NSAppearance?) {
+        panel?.appearance = appearance
     }
 
     func dismiss(ifMatching bsdName: String? = nil) {
@@ -312,7 +318,7 @@ private struct DrivePlugInPromptView: View {
         .onPreferenceChange(HUDContentHeightKey.self) { height in
             onContentHeightChange(height)
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(viewModel.appearanceMode.preferredColorScheme)
         .onChange(of: managedRW != nil) { _, isMountedRW in
             if isMountedRW && startedAsAutoMount && !didScheduleSuccessAutoDismiss {
                 didScheduleSuccessAutoDismiss = true
@@ -358,7 +364,7 @@ private struct DrivePlugInPromptView: View {
                 .foregroundStyle(ShearTheme.paper)
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())

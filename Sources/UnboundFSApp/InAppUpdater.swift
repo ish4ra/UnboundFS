@@ -306,12 +306,14 @@ struct InAppUpdater: Sendable {
         // Remove any quarantine attributes on the staged app bundle.
         _ = try? runTool("/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", stagedNewApp.path])
 
-        // If the user has enabled Persistent App Identity, re-sign the newly verified update with
-        // their local certificate so macOS TCC preserves Full Disk Access across this update!
+        // If the user has enabled Persistent App Identity, apply their saved Light/Dark app icon
+        // preference and re-sign the newly verified update with their local certificate so macOS
+        // TCC preserves Full Disk Access and their chosen app icon across this update!
         let signer = PersistentCodeSigner()
         if let persistentSHA1 = signer.findExistingIdentitySHA1() {
             onProgress(UpdateProgress(fraction: 0.96, message: "Preserving Full Disk Access identity…"))
             do {
+                PersistentCodeSigner.applySavedIconPreferenceIfPresent(toAppAt: stagedNewApp.path)
                 try signer.signAppBundle(at: stagedNewApp.path, certificateSHA1: persistentSHA1)
             } catch {
                 try? FileManager.default.removeItem(at: stagedNewApp)

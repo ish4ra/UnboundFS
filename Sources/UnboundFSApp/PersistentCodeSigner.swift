@@ -339,6 +339,7 @@ struct PersistentCodeSigner: Sendable {
         }
 
         do {
+            Self.applySavedIconPreferenceIfPresent(toAppAt: stagedApp.path)
             try signAppBundle(at: stagedApp.path, certificateSHA1: sha1)
         } catch {
             try? fm.removeItem(at: stagedApp)
@@ -353,6 +354,99 @@ struct PersistentCodeSigner: Sendable {
         )
 
         return sha1
+    }
+
+    // MARK: - Code-Sign-Safe Bundled App Icon Switching
+
+    /// Reads the `CFBundleIconFile` key from the given `.app` bundle's `Info.plist`.
+    static func currentBundleIconFile(forAppAt appPath: String) -> String? {
+        let plistURL = URL(fileURLWithPath: appPath).appendingPathComponent("Contents/Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+            return nil
+        }
+        return plist["CFBundleIconFile"] as? String
+    }
+
+    /// Updates `CFBundleIconFile` inside a staged `.app` bundle's `Info.plist` when the target
+    /// `.icns` file exists in `Contents/Resources/` (zero resource forks or FinderInfo detritus).
+    static func setBundleIconFile(_ iconName: String, forAppAt appPath: String) throws {
+        let appURL = URL(fileURLWithPath: appPath)
+        let icnsURL = appURL.appendingPathComponent("Contents/Resources/\(iconName).icns")
+        guard FileManager.default.fileExists(atPath: icnsURL.path) else {
+            return
+        }
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
+        let data = try Data(contentsOf: plistURL)
+        guard var plist = try PropertyListSerialization.propertyList(
+            from: data,
+            options: [.mutableContainersAndLeaves],
+            format: nil
+        ) as? [String: Any] else {
+            return
+        }
+        plist["CFBundleIconFile"] = iconName
+        let updated = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try updated.write(to: plistURL, options: .atomic)
+    }
+
+    /// Applies the user's saved Light/Dark Shear icon preference to a staged `.app` bundle
+    /// right before persistent re-signing (used by both 1-time signing and `InAppUpdater`).
+    static func applySavedIconPreferenceIfPresent(toAppAt appPath: String) {
+        let iconName = AppIconManager.resolveSavedVariantFromDefaults().bundleIconFileName
+        try? setBundleIconFile(iconName, forAppAt: appPath)
+    }
+
+    /// Atomically switches the running `.app` bundle's `CFBundleIconFile` (`AppIcon` vs
+    /// `AppIcon-dark`) and re-signs the staged copy with the active Persistent App Identity so
+    /// Finder / Applications / Launchpad display the chosen icon while `codesign --verify --deep --strict`
+    /// remains 100% valid and Full Disk Access is never reset.
+    ///
+    /// Returns `true` if the `.app` bundle on disk was updated, or `false` if already up to date
+    /// or if Persistent App Identity is not active (ad-hoc bundles are never mutated).
+    func applyBundledIconToCurrentApp(iconName: String) throws -> Bool {
+        let currentAppURL = Bundle.main.bundleURL
+        let parentDir = currentAppURL.deletingLastPathComponent()
+        let fm = FileManager.default
+
+        guard currentAppURL.pathExtension == "app",
+              fm.isWritableFile(atPath: parentDir.path),
+              fm.fileExists(atPath: currentAppURL.appendingPathComponent("Contents/Resources/\(iconName).icns").path) else {
+            return false
+        }
+
+        if Self.currentBundleIconFile(forAppAt: currentAppURL.path) == iconName {
+            return false
+        }
+
+        guard case .active(let sha1) = currentStatus(forAppAt: currentAppURL.path) else {
+            return false
+        }
+
+        let stagedApp = parentDir.appendingPathComponent(".UnboundFS-icon-\(UUID().uuidString).app")
+        let copyRes = try runTool("/usr/bin/ditto", args: [currentAppURL.path, stagedApp.path])
+        guard copyRes.exitCode == 0 else {
+            try? fm.removeItem(at: stagedApp)
+            throw PersistentCodeSignerError.stagingFailed(copyRes.stderr)
+        }
+
+        do {
+            try Self.setBundleIconFile(iconName, forAppAt: stagedApp.path)
+            try signAppBundle(at: stagedApp.path, certificateSHA1: sha1)
+            _ = try fm.replaceItemAt(currentAppURL, withItemAt: stagedApp, backupItemName: nil, options: [])
+        } catch {
+            try? fm.removeItem(at: stagedApp)
+            throw error
+        }
+
+        // Notify Finder & LaunchServices so Applications / Spotlight refresh the icon immediately.
+        _ = try? runTool("/usr/bin/touch", args: [currentAppURL.path])
+        let lsregister = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+        if fm.isExecutableFile(atPath: lsregister) {
+            _ = try? runTool(lsregister, args: ["-f", currentAppURL.path])
+        }
+
+        return true
     }
 
     /// Cleanly removes UnboundFS's isolated signing keychain and password file.

@@ -75,6 +75,26 @@ chmod +x \
 
 # Preserve approved Shear visual assets byte-for-byte
 cp -f "$REPO_ROOT/design/brand/app-icon/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp -f "$REPO_ROOT/design/brand/app-icon/png/AppIcon-default-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon-light.png"
+cp -f "$REPO_ROOT/design/brand/app-icon/png/AppIcon-dark-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon-dark.png"
+
+# Generate official Dark Shear .icns bundle icon from approved 1024px Dark Shear PNG
+DARK_ICONSET_TMP="$(mktemp -d)/AppIcon-dark.iconset"
+mkdir -p "$DARK_ICONSET_TMP"
+DARK_SRC="$REPO_ROOT/design/brand/app-icon/png/AppIcon-dark-1024.png"
+sips -z 16 16     "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_16x16.png" >/dev/null
+sips -z 32 32     "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_16x16@2x.png" >/dev/null
+sips -z 32 32     "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_32x32.png" >/dev/null
+sips -z 64 64     "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_32x32@2x.png" >/dev/null
+sips -z 128 128   "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_128x128.png" >/dev/null
+sips -z 256 256   "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_128x128@2x.png" >/dev/null
+sips -z 256 256   "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_256x256.png" >/dev/null
+sips -z 512 512   "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_256x256@2x.png" >/dev/null
+sips -z 512 512   "$DARK_SRC" --out "$DARK_ICONSET_TMP/icon_512x512.png" >/dev/null
+cp -f "$DARK_SRC" "$DARK_ICONSET_TMP/icon_512x512@2x.png"
+iconutil -c icns "$DARK_ICONSET_TMP" -o "$APP_BUNDLE/Contents/Resources/AppIcon-dark.icns"
+rm -rf "$(dirname "$DARK_ICONSET_TMP")"
+
 cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate.png"
 cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate@2x.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate@2x.png"
 cp -f "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/licenses/UNBOUNDFS-GPL-2.0.txt"

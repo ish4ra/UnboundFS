@@ -2,6 +2,16 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.10] — Light & Dark Shear Theme + Dynamic macOS App Icon Switcher
+
+### Added
+- **Light, Dark & System UI Themes (`AppAppearanceMode` + Adaptive `ShearTheme`):** Switch seamlessly between **Dark**, **Light**, and **System** appearances in **Settings → Appearance & App Icon**. Every Shear (Silver & Ember) surface, card border, secondary control, toggle, and floating Plug-In HUD adapts cleanly across Light and Dark modes.
+- **Code-Sign-Safe Dynamic macOS App Icon Switching (`AppIconManager` + `PersistentCodeSigner`):** Bundles both official Retina `.icns` variants (`AppIcon.icns` Light & `AppIcon-dark.icns` Dark) plus 1024 px PNG previews. Choose **Auto** (linked automatically to Light / Dark / System theme), **Light**, or **Dark** right in Settings. Updates the running `NSApplication` icon immediately for every user, and when Persistent App Identity is active, atomically updates `CFBundleIconFile` and re-signs a staged bundle with your persistent local certificate (zero resource-fork/FinderInfo detritus, `codesign --verify --deep --strict` clean, byte-identical Designated Requirement, and preserved automatically across future in-app updates).
+- **Automatic Theme Sync:** Observes `AppleInterfaceThemeChangedNotification` when set to `System` + `Auto`, keeping both the UI and `.app` icon synchronized automatically with macOS appearance changes.
+- **CI Signing Verification (`test-macos-persistent-signing.sh` Step 6):** Added automated macOS 15 CI verification confirming that swapping `CFBundleIconFile` (`AppIcon` ↔ `AppIcon-dark`) and re-signing with Persistent App Identity passes `codesign --verify --deep --strict` with a byte-identical Designated Requirement.
+
+---
+
 ## [0.2.0-beta.9] — Zero `127.0.0.1` Sidebar Clutter, Auto Desktop Drive Icons & Live R/W Free Space
 
 ### Added

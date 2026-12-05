@@ -101,7 +101,7 @@ struct DriveListPopoverView: View {
         .frame(width: 420)
         .background(ShearTheme.ink)
         .foregroundStyle(ShearTheme.paper)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(viewModel.appearanceMode.preferredColorScheme)
         .onAppear {
             viewModel.refreshFullDiskAccessStatus()
             viewModel.refreshPasswordlessStatus()
@@ -818,7 +818,7 @@ struct DriveListPopoverView: View {
                         .foregroundStyle(ShearTheme.paper)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(Rectangle())
@@ -845,7 +845,7 @@ struct DriveListPopoverView: View {
                         .foregroundStyle(ShearTheme.paper)
                         .overlay(
                             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .contentShape(Rectangle())
@@ -893,7 +893,7 @@ struct DriveListPopoverView: View {
                     .foregroundStyle(ShearTheme.silver)
                     .overlay(
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .stroke(Color.white.opacity(0.09), lineWidth: 1)
+                            .stroke(ShearTheme.controlStroke, lineWidth: 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .contentShape(Rectangle())

@@ -25,6 +25,8 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMountV2"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
         static let showActiveDrivesOnDesktop = "UnboundFS.ShowActiveDrivesOnDesktop"
+        static let appearanceMode = "UnboundFS.AppearanceMode"
+        static let appIconChoice = "UnboundFS.AppIconChoice"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
         static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
         static let rememberedAutoMountDrives = "UnboundFS.RememberedAutoMountDrives"
@@ -45,6 +47,10 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var promptOnDriveConnect: Bool
     @Published private(set) var showActiveDrivesOnDesktop: Bool
+    @Published private(set) var appearanceMode: AppAppearanceMode
+    @Published private(set) var appIconChoice: AppIconChoice
+    @Published private(set) var resolvedAppIconVariant: AppIconManager.ResolvedVariant = .dark
+    @Published private(set) var isUpdatingAppIcon: Bool = false
     @Published private(set) var autoMountStore: AutoMountDriveStore = AutoMountDriveStore()
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
@@ -71,10 +77,13 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let logger = DiagnosticsLogger(maxEntries: 500)
     private let plugInPromptController = DrivePlugInPromptWindowController()
     private let desktopShortcuts = DesktopVolumeShortcutManager()
+    private let appIconManager = AppIconManager()
+    private var appIconSyncGeneration: Int = 0
     private var promptTracker = NewDrivePromptTracker()
     private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var systemThemeObserver: NSObjectProtocol?
 
     init(
         monitor: any DriveMonitoring = DiskArbitrationMonitor(),
@@ -119,6 +128,20 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.showActiveDrivesOnDesktop = true
         }
 
+        if let savedAppearance = defaults.string(forKey: DefaultsKeys.appearanceMode),
+           let parsedAppearance = AppAppearanceMode(rawValue: savedAppearance) {
+            self.appearanceMode = parsedAppearance
+        } else {
+            self.appearanceMode = .dark
+        }
+
+        if let savedIconChoice = defaults.string(forKey: DefaultsKeys.appIconChoice),
+           let parsedIconChoice = AppIconChoice(rawValue: savedIconChoice) {
+            self.appIconChoice = parsedIconChoice
+        } else {
+            self.appIconChoice = .matchTheme
+        }
+
         if let savedAutoMountData = defaults.data(forKey: DefaultsKeys.rememberedAutoMountDrives) {
             self.autoMountStore = AutoMountDriveStore.decode(from: savedAutoMountData)
         }
@@ -129,7 +152,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         self.launchAtLoginEnabled = (SMAppService.mainApp.status == .enabled)
         self.hasFullDiskAccess = Self.checkFullDiskAccessGranted()
 
-        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), fda=\(self.hasFullDiskAccess), rememberedDrives=\(self.autoMountStore.count))")
+        log("app", "UnboundFS v\(InAppUpdater.currentAppVersionString) launched (\(InAppUpdater.currentArchitecture), channel=\(self.updateChannel.rawValue), theme=\(self.appearanceMode.rawValue), icon=\(self.appIconChoice.rawValue), fda=\(self.hasFullDiskAccess), rememberedDrives=\(self.autoMountStore.count))")
         let initialLiveMounts = ActiveOpenMacFUSEMountDetector.detectLiveMounts()
         for active in initialLiveMounts {
             self.managedReadWriteMounts[active.bsdName] = ManagedReadWriteMount(
@@ -139,8 +162,16 @@ final class UnboundFSAppViewModel: ObservableObject {
             )
             self.promptTracker.markPrompted(active.bsdName)
         }
+        self.resolvedAppIconVariant = AppIconManager.resolveVariant(
+            iconChoice: self.appIconChoice,
+            appearanceMode: self.appearanceMode
+        )
         syncDesktopShortcuts()
         installSleepWakeObservers()
+        installSystemThemeObserver()
+        Task { @MainActor [weak self] in
+            self?.applyAppearanceAndIcon()
+        }
         start()
         syncLiveOpenMacFUSEMounts(reason: "launch")
         refreshPasswordlessStatus()
@@ -200,6 +231,70 @@ final class UnboundFSAppViewModel: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: DefaultsKeys.showActiveDrivesOnDesktop)
         syncDesktopShortcuts()
         log("settings", "Show active R/W drives on Desktop set to \(enabled)")
+    }
+
+    func setAppearanceMode(_ mode: AppAppearanceMode) {
+        guard appearanceMode != mode else { return }
+        appearanceMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKeys.appearanceMode)
+        applyAppearanceAndIcon()
+        log("appearance", "UI appearance set to \(mode.rawValue) (resolvedIcon=\(resolvedAppIconVariant.rawValue))")
+    }
+
+    func setAppIconChoice(_ choice: AppIconChoice) {
+        guard appIconChoice != choice else { return }
+        appIconChoice = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: DefaultsKeys.appIconChoice)
+        applyAppearanceAndIcon()
+        log("appearance", "App icon choice set to \(choice.rawValue) (resolvedIcon=\(resolvedAppIconVariant.rawValue))")
+    }
+
+    func applyAppearanceAndIcon() {
+        if let app = NSApp {
+            app.appearance = appearanceMode.nsAppearance
+        }
+        plugInPromptController.updateAppearance(appearanceMode.nsAppearance)
+        resolvedAppIconVariant = appIconManager.applyRunningAppIcon(
+            iconChoice: appIconChoice,
+            appearanceMode: appearanceMode
+        )
+        syncBundledAppIconIfNeeded()
+    }
+
+    private func syncBundledAppIconIfNeeded() {
+        guard persistentSigningStatus.isActive else { return }
+        let targetIconName = resolvedAppIconVariant.bundleIconFileName
+        let bundlePath = Bundle.main.bundlePath
+        if PersistentCodeSigner.currentBundleIconFile(forAppAt: bundlePath) == targetIconName {
+            return
+        }
+
+        appIconSyncGeneration += 1
+        let generation = appIconSyncGeneration
+        isUpdatingAppIcon = true
+        let signer = codeSigner
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                let updated = try signer.applyBundledIconToCurrentApp(iconName: targetIconName)
+                await MainActor.run {
+                    if self.appIconSyncGeneration == generation {
+                        self.isUpdatingAppIcon = false
+                    }
+                    if updated {
+                        NSWorkspace.shared.noteFileSystemChanged(bundlePath)
+                        self.log("appearance", "Updated .app bundle icon cleanly to \(targetIconName).icns (Persistent App Identity intact)")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    if self.appIconSyncGeneration == generation {
+                        self.isUpdatingAppIcon = false
+                    }
+                    self.log("appearance", "Skipped .app bundle icon swap: \(error)")
+                }
+            }
+        }
     }
 
     private func syncDesktopShortcuts() {
@@ -313,6 +408,9 @@ final class UnboundFSAppViewModel: ObservableObject {
             let status = signer.currentStatus(forAppAt: bundlePath)
             await MainActor.run {
                 self.persistentSigningStatus = status
+                if status.isActive {
+                    self.syncBundledAppIconIfNeeded()
+                }
             }
         }
     }
@@ -968,11 +1066,30 @@ final class UnboundFSAppViewModel: ObservableObject {
         let nc = NSWorkspace.shared.notificationCenter
         if let sleepObserver { nc.removeObserver(sleepObserver) }
         if let wakeObserver { nc.removeObserver(wakeObserver) }
+        if let systemThemeObserver {
+            DistributedNotificationCenter.default().removeObserver(systemThemeObserver)
+        }
         monitor.stopMonitoring()
         NSApplication.shared.terminate(nil)
     }
 
-    // MARK: - Sleep / Wake & Active OpenMacFUSE Mount Recovery
+    // MARK: - Sleep / Wake, System Theme & Active OpenMacFUSE Mount Recovery
+
+    private func installSystemThemeObserver() {
+        systemThemeObserver = DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("AppleInterfaceThemeChangedNotification"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.appearanceMode == .system && self.appIconChoice == .matchTheme {
+                    self.applyAppearanceAndIcon()
+                    self.log("appearance", "macOS system theme changed — updated linked app icon to \(self.resolvedAppIconVariant.rawValue)")
+                }
+            }
+        }
+    }
 
     private func installSleepWakeObservers() {
         let nc = NSWorkspace.shared.notificationCenter

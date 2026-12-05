@@ -165,10 +165,32 @@ sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
 DR_V2="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
 echo "    v2 DR: $DR_V2"
 
-echo "==> [5/5] Verifying byte-identical Designated Requirement across v1 -> v2 update..."
+echo "==> [5/6] Verifying byte-identical Designated Requirement across v1 -> v2 update..."
 if [[ "$DR_V1" != "$DR_V2" ]]; then
     echo "::error::Designated requirement drifted across update! v1=[$DR_V1] vs v2=[$DR_V2]"
     exit 1
 fi
 
-echo "PASS: Persistent local code signing verified on macOS 15 — DR is byte-identical across updates (zero cdhash)!"
+echo "==> [6/6] Verifying Light/Dark .icns assets & CFBundleIconFile swap preserve strict codesign + DR..."
+test -f "$APP_V2/Contents/Resources/AppIcon.icns"
+test -f "$APP_V2/Contents/Resources/AppIcon-dark.icns"
+test -f "$APP_V2/Contents/Resources/AppIcon-light.png"
+test -f "$APP_V2/Contents/Resources/AppIcon-dark.png"
+
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon-dark" "$APP_V2/Contents/Info.plist"
+sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
+DR_V2_AFTER_DARK="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
+if [[ "$DR_V2_AFTER_DARK" != "$DR_V1" ]]; then
+    echo "::error::Designated requirement drifted after Dark icon swap! [$DR_V2_AFTER_DARK]"
+    exit 1
+fi
+
+/usr/libexec/PlistBuddy -c "Set :CFBundleIconFile AppIcon" "$APP_V2/Contents/Info.plist"
+sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
+DR_V2_AFTER_LIGHT="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
+if [[ "$DR_V2_AFTER_LIGHT" != "$DR_V1" ]]; then
+    echo "::error::Designated requirement drifted after Light icon restore! [$DR_V2_AFTER_LIGHT]"
+    exit 1
+fi
+
+echo "PASS: Persistent local code signing & Light/Dark CFBundleIconFile swap verified on macOS 15 — zero detritus, strict codesign pass, byte-identical DR!"
