@@ -12,13 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.10/UnboundFS-0.2.0-beta.10-macOS-universal.dmg">
-    <img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220">
-  </a>
-  &nbsp;&nbsp;
-  <a href="#homebrew">
-    <img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220">
-  </a>
+  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.10/UnboundFS-0.2.0-beta.10-macOS-universal.dmg"><img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220"></a>&nbsp;&nbsp;<a href="#homebrew"><img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220"></a>
 </p>
 
 <p align="center">
