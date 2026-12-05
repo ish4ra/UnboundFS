@@ -2,6 +2,16 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.10] — Light & Dark Shear Theme + Dynamic macOS App Icon Switcher
+
+### Added
+- **Light, Dark & System UI Themes (`AppAppearanceMode` + Adaptive `ShearTheme`):** Switch seamlessly between **Dark**, **Light**, and **System** appearances in **Settings → Appearance & App Icon**. Every Shear (Silver & Ember) surface, card border, secondary control, toggle, and floating Plug-In HUD adapts cleanly across Light and Dark modes.
+- **Dynamic macOS App Icon Switching (`AppIconManager`):** Choose **Auto** (linked automatically to Light / Dark / System theme), **Light**, or **Dark** Shear app icon right in Settings with live bundled icon previews. Switching updates both the running `NSApplication` icon and the `.app` bundle icon in Finder, Applications, and Launchpad via macOS `NSWorkspace.setIcon` (`Icon\r` extended-attribute resource fork) without touching sealed bundle contents or invalidating `codesign` / Persistent App Identity / Full Disk Access.
+- **Automatic Theme Sync & Post-Update Restoration:** Observes `AppleInterfaceThemeChangedNotification` when set to `System` + `Auto`, and automatically reapplies the user's preferred appearance and `.app` icon on every launch (including after in-app updates).
+- **CI Signing Verification (`test-macos-persistent-signing.sh` Step 6):** Added automated macOS CI verification confirming that applying the Dark Shear icon via `NSWorkspace.setIcon` on a persistently signed `.app` bundle still passes `codesign --verify --deep --strict` with a byte-identical Designated Requirement.
+
+---
+
 ## [0.2.0-beta.9] — Zero `127.0.0.1` Sidebar Clutter, Auto Desktop Drive Icons & Live R/W Free Space
 
 ### Added

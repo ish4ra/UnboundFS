@@ -165,10 +165,39 @@ sign_app_bundle "$APP_V2" "$SHA1_UPPER" "$REQ"
 DR_V2="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
 echo "    v2 DR: $DR_V2"
 
-echo "==> [5/5] Verifying byte-identical Designated Requirement across v1 -> v2 update..."
+echo "==> [5/6] Verifying byte-identical Designated Requirement across v1 -> v2 update..."
 if [[ "$DR_V1" != "$DR_V2" ]]; then
     echo "::error::Designated requirement drifted across update! v1=[$DR_V1] vs v2=[$DR_V2]"
     exit 1
 fi
 
-echo "PASS: Persistent local code signing verified on macOS 15 — DR is byte-identical across updates (zero cdhash)!"
+echo "==> [6/6] Verifying Light/Dark icon assets & NSWorkspace.setIcon preserve codesign..."
+test -f "$APP_V2/Contents/Resources/AppIcon-light.png"
+test -f "$APP_V2/Contents/Resources/AppIcon-dark.png"
+UNBOUNDFS_TEST_APP="$APP_V2" /usr/bin/swift -e '
+import AppKit
+import Foundation
+guard let appPath = ProcessInfo.processInfo.environment["UNBOUNDFS_TEST_APP"] else { exit(1) }
+let iconPath = appPath + "/Contents/Resources/AppIcon-dark.png"
+guard let img = NSImage(contentsOfFile: iconPath) else { exit(2) }
+guard NSWorkspace.shared.setIcon(img, forFile: appPath, options: []) else { exit(3) }
+'
+run_checked "codesign verify after dark icon apply" \
+    /usr/bin/codesign --verify --deep --strict "$APP_V2"
+
+DR_V2_AFTER_DARK="$(/usr/bin/codesign -d -r - "$APP_V2" 2>&1 | grep '^designated =>')"
+if [[ "$DR_V2_AFTER_DARK" != "$DR_V1" ]]; then
+    echo "::error::Designated requirement drifted after dark icon apply! [$DR_V2_AFTER_DARK]"
+    exit 1
+fi
+
+UNBOUNDFS_TEST_APP="$APP_V2" /usr/bin/swift -e '
+import AppKit
+import Foundation
+guard let appPath = ProcessInfo.processInfo.environment["UNBOUNDFS_TEST_APP"] else { exit(1) }
+guard NSWorkspace.shared.setIcon(nil, forFile: appPath, options: []) else { exit(4) }
+'
+run_checked "codesign verify after light icon restore" \
+    /usr/bin/codesign --verify --deep --strict "$APP_V2"
+
+echo "PASS: Persistent local code signing & Light/Dark custom app icon round-trip verified on macOS 15 — DR is byte-identical (zero cdhash)!"

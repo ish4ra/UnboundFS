@@ -75,6 +75,8 @@ chmod +x \
 
 # Preserve approved Shear visual assets byte-for-byte
 cp -f "$REPO_ROOT/design/brand/app-icon/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+cp -f "$REPO_ROOT/design/brand/app-icon/png/AppIcon-default-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon-light.png"
+cp -f "$REPO_ROOT/design/brand/app-icon/png/AppIcon-dark-1024.png" "$APP_BUNDLE/Contents/Resources/AppIcon-dark.png"
 cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate.png"
 cp -f "$REPO_ROOT/design/brand/menubar/UnboundFSMenubarTemplate@2x.png" "$APP_BUNDLE/Contents/Resources/UnboundFSMenubarTemplate@2x.png"
 cp -f "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/licenses/UNBOUNDFS-GPL-2.0.txt"

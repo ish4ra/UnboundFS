@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #if os(macOS)
+import AppKit
 import OpenMacFUSEBackend
 import SwiftUI
 import UnboundFSCore
 import UnboundFSDriveMonitor
 
-/// Settings, In-App Updates (Stable / Beta channels), Launch at Login, Passwordless Mode, and 1-Click Diagnostics panel.
+/// Settings, Appearance & App Icon, In-App Updates (Stable / Beta channels), Launch at Login, Passwordless Mode, and 1-Click Diagnostics panel.
 struct SettingsAndDiagnosticsView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
     let onClose: () -> Void
@@ -33,12 +34,196 @@ struct SettingsAndDiagnosticsView: View {
                 .buttonStyle(.plain)
             }
 
+            appearanceCard
             updatesCard
             generalSettingsCard
             passwordlessModeCard
             persistentSigningCard
             diagnosticsCard
         }
+    }
+
+    // MARK: - Appearance & App Icon Card
+
+    private var appearanceCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                HStack(spacing: 6) {
+                    Image(systemName: "paintbrush.fill")
+                        .font(.system(size: 12.2))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("Appearance & App Icon")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                }
+                Spacer()
+                Text(viewModel.resolvedAppIconVariant == .dark ? "Dark Icon" : "Light Icon")
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(ShearTheme.silver)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(ShearTheme.graphite)
+                    .overlay(
+                        Capsule()
+                            .stroke(ShearTheme.cardStroke, lineWidth: 1)
+                    )
+                    .clipShape(Capsule())
+            }
+
+            HStack {
+                Text("Theme")
+                    .font(.system(size: 11))
+                    .foregroundStyle(ShearTheme.silver)
+                Spacer()
+                appearanceSelectorMenu
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("macOS App Icon")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ShearTheme.silver)
+                    Spacer()
+                    Text(viewModel.appIconChoice == .matchTheme ? "Linked to theme" : "Custom icon")
+                        .font(.system(size: 10.2))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+
+                HStack(spacing: 8) {
+                    appIconTile(
+                        choice: .matchTheme,
+                        title: "Auto",
+                        previewVariant: viewModel.resolvedAppIconVariant
+                    )
+                    appIconTile(
+                        choice: .light,
+                        title: "Light",
+                        previewVariant: .light
+                    )
+                    appIconTile(
+                        choice: .dark,
+                        title: "Dark",
+                        previewVariant: .dark
+                    )
+                }
+            }
+
+            Text("Switches both the UnboundFS interface and the macOS app icon in Finder & Applications without affecting Full Disk Access.")
+                .font(.system(size: 10.2))
+                .foregroundStyle(ShearTheme.steel)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private var appearanceSelectorMenu: some View {
+        HStack(spacing: 3) {
+            ForEach(AppAppearanceMode.allCases) { mode in
+                let isSelected = (mode == viewModel.appearanceMode)
+                Button {
+                    if !isSelected {
+                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                            viewModel.setAppearanceMode(mode)
+                        }
+                    }
+                } label: {
+                    Text(mode.displayName)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? ShearTheme.ink : ShearTheme.silver)
+                        .frame(width: 58, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .fill(isSelected ? ShearTheme.ember : Color.clear)
+                        )
+                        .shadow(
+                            color: isSelected ? ShearTheme.ember.opacity(0.28) : .clear,
+                            radius: 3,
+                            y: 1
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(ShearTheme.graphite)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
+    private func appIconTile(
+        choice: AppIconChoice,
+        title: String,
+        previewVariant: AppIconManager.ResolvedVariant
+    ) -> some View {
+        let isSelected = (viewModel.appIconChoice == choice)
+        return Button {
+            if !isSelected {
+                withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                    viewModel.setAppIconChoice(choice)
+                }
+            }
+        } label: {
+            VStack(spacing: 5) {
+                ZStack(alignment: .bottomTrailing) {
+                    if let iconImage = AppIconManager.loadBundledIcon(variant: previewVariant) {
+                        Image(nsImage: iconImage)
+                            .resizable()
+                            .interpolation(.high)
+                            .aspectRatio(contentMode: .fit)
+                            .frame(width: 34, height: 34)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    } else {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(previewVariant == .dark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color(red: 0.94, green: 0.95, blue: 0.97))
+                            .frame(width: 34, height: 34)
+                            .overlay(
+                                Image(systemName: previewVariant == .dark ? "moon.fill" : "sun.max.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(ShearTheme.ember)
+                            )
+                    }
+
+                    if choice == .matchTheme {
+                        Image(systemName: "circle.lefthalf.filled")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(ShearTheme.pureWhite)
+                            .padding(2.5)
+                            .background(ShearTheme.ember)
+                            .clipShape(Circle())
+                            .offset(x: 3, y: 3)
+                    }
+                }
+
+                Text(title)
+                    .font(.system(size: 10.6, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .foregroundStyle(isSelected ? ShearTheme.reversedEmber : ShearTheme.silver)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .padding(.horizontal, 6)
+            .background(isSelected ? ShearTheme.ember.opacity(0.14) : ShearTheme.graphite)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(isSelected ? ShearTheme.ember : ShearTheme.controlStroke, lineWidth: isSelected ? 1.4 : 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - In-App Updates Card
@@ -109,7 +294,7 @@ struct SettingsAndDiagnosticsView: View {
                 .foregroundStyle(ShearTheme.paper)
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
@@ -160,7 +345,7 @@ struct SettingsAndDiagnosticsView: View {
         .background(ShearTheme.graphite)
         .overlay(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(Color.white.opacity(0.11), lineWidth: 1)
+                .stroke(ShearTheme.controlStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -359,7 +544,7 @@ struct SettingsAndDiagnosticsView: View {
                             .foregroundStyle(ShearTheme.paper)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             .contentShape(Rectangle())
@@ -464,7 +649,7 @@ struct SettingsAndDiagnosticsView: View {
                                 .foregroundStyle(ShearTheme.paper)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .contentShape(Rectangle())
@@ -486,7 +671,7 @@ struct SettingsAndDiagnosticsView: View {
                             .foregroundStyle(ShearTheme.paper)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .contentShape(Rectangle())
@@ -638,7 +823,7 @@ struct SettingsAndDiagnosticsView: View {
                                 .foregroundStyle(ShearTheme.paper)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
                                 )
                                 .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                                 .contentShape(Rectangle())
@@ -660,7 +845,7 @@ struct SettingsAndDiagnosticsView: View {
                             .foregroundStyle(ShearTheme.paper)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .contentShape(Rectangle())
@@ -770,7 +955,7 @@ struct SettingsAndDiagnosticsView: View {
                     .foregroundStyle(ShearTheme.paper)
                     .overlay(
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                            .stroke(ShearTheme.controlStroke, lineWidth: 1)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .contentShape(Rectangle())
