@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.9/UnboundFS-0.2.0-beta.9-macOS-universal.dmg">
+  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.10/UnboundFS-0.2.0-beta.10-macOS-universal.dmg">
     <img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220">
   </a>
   &nbsp;&nbsp;
@@ -37,11 +37,12 @@
 </p>
 
 > [!IMPORTANT]
-> **UnboundFS is in Public Beta (`v0.2.0-beta.9`).** Physical external NTFS USB & SSD Read/Write,
+> **UnboundFS is in Public Beta (`v0.2.0-beta.10`).** Physical external NTFS USB & SSD Read/Write,
 > 1-Time Persistent App Identity (preserving Full Disk Access across updates), 1-Time Passwordless
-> Mode, zero-click Remembered Drive Auto-R/W, automatic `127.0.0.1` sidebar hiding (`-o nobrowse`),
-> native Desktop drive icons, and zero-password in-app updates have been verified on Apple Silicon
-> M1 (`macOS 15.6.1 Sequoia`), alongside all 4 automated cross-OS CI verification jobs
+> Mode, zero-click Remembered Drive Auto-R/W, and zero-password in-app updates have been verified
+> on Apple Silicon M1 (`macOS 15.6.1 Sequoia`), while automatic `127.0.0.1` sidebar hiding
+> (`-o nobrowse`), native Desktop drive icons, and Light/Dark Shear theme + code-sign-safe dynamic
+> app icon switching are verified on `macos-15` CI alongside all 4 cross-OS CI verification jobs
 > (`ubuntu-latest`, `macos-15` Universal `arm64 + x86_64` live `/dev/rdisk*` + `/dev/disk*` +
 > passwordless + persistent signing, Linux kernel `ntfs3`, and Microsoft Windows `chkdsk`).
 > Physical Windows PC cross-OS verification on a real USB stick is queued before `v1.0.0` Stable.
@@ -174,7 +175,7 @@ swift test
 # package UnboundFS.app, and create a verified UDZO DMG + SHA-256:
 ./scripts/build-openmacfuse-ntfs3g.sh .build/openmacfuse-ntfs3g
 ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
-./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.2.0-beta.9
+./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.2.0-beta.10
 ```
 
 See [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md) for details on the pinned static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build, and [`CHANGELOG.md`](CHANGELOG.md) for release history.
