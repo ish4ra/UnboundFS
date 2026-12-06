@@ -2,6 +2,16 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.12] — Unified Dark/Light Theme & Icon Switcher + Native External Drive Desktop Icon
+
+### Improved
+- **Simplified Appearance & App Icon Settings:** Moved **Appearance & App Icon** to the lower Settings section and unified it into two clean **Dark** (default) and **Light** cards — clicking **Light** or **Dark** switches both the entire UnboundFS interface and the macOS `.app` icon together in one click (removed redundant third `Auto` icon tile).
+
+### Fixed
+- **Native macOS External Drive Icon on Desktop Shortcuts:** Updated `DesktopVolumeShortcutManager` to load Apple's real external/removable drive icons from `IOStorageFamily.kext` (`External.icns` / `Removable.icns`, falling back to `/` volume disk icon) and notify Finder immediately so active R/W drives on Desktop display a real macOS External Drive icon instead of a blue folder.
+
+---
+
 ## [0.2.0-beta.11] — Fix Startup Hang ("Application Is Not Responding") Pipe Deadlock
 
 ### Fixed

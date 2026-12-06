@@ -4,11 +4,10 @@
 import AppKit
 import SwiftUI
 
-/// User-selectable UI appearance for UnboundFS (default: dark-first Shear).
-enum AppAppearanceMode: String, CaseIterable, Identifiable {
+/// User-selectable unified UI theme & macOS app icon mode for UnboundFS (default: Dark).
+enum AppAppearanceMode: String, CaseIterable, Identifiable, Sendable {
     case dark
     case light
-    case system
 
     var id: String { rawValue }
 
@@ -16,15 +15,13 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
         switch self {
         case .dark: return "Dark"
         case .light: return "Light"
-        case .system: return "System"
         }
     }
 
-    var preferredColorScheme: ColorScheme? {
+    var preferredColorScheme: ColorScheme {
         switch self {
         case .dark: return .dark
         case .light: return .light
-        case .system: return nil
         }
     }
 
@@ -32,40 +29,11 @@ enum AppAppearanceMode: String, CaseIterable, Identifiable {
         switch self {
         case .dark: return NSAppearance(named: .darkAqua)
         case .light: return NSAppearance(named: .aqua)
-        case .system: return nil
         }
     }
 
-    /// Resolves whether the effective appearance is currently dark (checking macOS system
-    /// theme when `.system` is selected).
-    var resolvesToDark: Bool {
-        switch self {
-        case .dark:
-            return true
-        case .light:
-            return false
-        case .system:
-            let style = UserDefaults.standard.string(forKey: "AppleInterfaceStyle")
-            return style?.caseInsensitiveCompare("Dark") == .orderedSame
-        }
-    }
-}
-
-/// User-selectable macOS app icon style (automatically linked to theme by default,
-/// or explicitly pinned to Light / Dark Shear icon).
-enum AppIconChoice: String, CaseIterable, Identifiable {
-    case matchTheme
-    case light
-    case dark
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .matchTheme: return "Auto"
-        case .light: return "Light"
-        case .dark: return "Dark"
-        }
+    var isDark: Bool {
+        self == .dark
     }
 }
 

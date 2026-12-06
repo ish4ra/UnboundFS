@@ -4,12 +4,13 @@
 import AppKit
 import Foundation
 
-/// Resolves and applies the user's chosen Light or Dark Shear app icon cleanly without
+/// Resolves and applies the user's unified Light or Dark Shear app icon cleanly without
 /// adding resource-fork / FinderInfo detritus (which macOS `codesign --strict` forbids).
 ///
-/// - The running `NSApplication` icon updates instantaneously for every user.
-/// - The `.app` bundle icon in Finder / Applications / Launchpad updates cleanly via
-///   `CFBundleIconFile` (`AppIcon` vs `AppIcon-dark`) + atomic Persistent App Identity
+/// - Switching between Dark and Light updates both the entire UnboundFS UI and the running
+///   `NSApplication` icon instantaneously.
+/// - When Persistent App Identity is active, the `.app` bundle icon in Finder / Applications /
+///   Launchpad updates cleanly via `CFBundleIconFile` (`AppIcon` vs `AppIcon-dark`) + atomic
 ///   re-signing (keeping `codesign --verify --deep --strict` 100% valid and Full Disk Access
 ///   intact with a byte-identical Designated Requirement).
 @MainActor
@@ -28,31 +29,17 @@ final class AppIconManager {
     }
 
     nonisolated static let appearanceDefaultsKey = "UnboundFS.AppearanceMode"
-    nonisolated static let iconChoiceDefaultsKey = "UnboundFS.AppIconChoice"
 
-    nonisolated static func resolveVariant(
-        iconChoice: AppIconChoice,
-        appearanceMode: AppAppearanceMode
-    ) -> ResolvedVariant {
-        switch iconChoice {
-        case .light:
-            return .light
-        case .dark:
-            return .dark
-        case .matchTheme:
-            return appearanceMode.resolvesToDark ? .dark : .light
-        }
+    nonisolated static func resolveVariant(for appearanceMode: AppAppearanceMode) -> ResolvedVariant {
+        appearanceMode.isDark ? .dark : .light
     }
 
-    /// Reads the saved UserDefaults preference (safe to call from background tasks such as
+    /// Reads the saved UserDefaults theme preference (safe to call from background tasks such as
     /// `InAppUpdater` or `PersistentCodeSigner` before signing a staged bundle).
     nonisolated static func resolveSavedVariantFromDefaults() -> ResolvedVariant {
-        let defaults = UserDefaults.standard
-        let mode = defaults.string(forKey: appearanceDefaultsKey)
+        let mode = UserDefaults.standard.string(forKey: appearanceDefaultsKey)
             .flatMap(AppAppearanceMode.init(rawValue:)) ?? .dark
-        let choice = defaults.string(forKey: iconChoiceDefaultsKey)
-            .flatMap(AppIconChoice.init(rawValue:)) ?? .matchTheme
-        return resolveVariant(iconChoice: choice, appearanceMode: mode)
+        return resolveVariant(for: mode)
     }
 
     /// Loads the official bundled 1024px Shear Light or Dark icon PNG for previews or `NSApp`.
@@ -67,11 +54,8 @@ final class AppIconManager {
 
     /// Applies the resolved icon variant immediately to the running `NSApplication`.
     @discardableResult
-    func applyRunningAppIcon(
-        iconChoice: AppIconChoice,
-        appearanceMode: AppAppearanceMode
-    ) -> ResolvedVariant {
-        let variant = Self.resolveVariant(iconChoice: iconChoice, appearanceMode: appearanceMode)
+    func applyRunningAppIcon(for appearanceMode: AppAppearanceMode) -> ResolvedVariant {
+        let variant = Self.resolveVariant(for: appearanceMode)
         if let image = Self.loadBundledIcon(variant: variant), let app = NSApp {
             app.applicationIconImage = image
         }
