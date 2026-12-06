@@ -2,6 +2,13 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.11] — Fix Startup Hang ("Application Is Not Responding") Pipe Deadlock
+
+### Fixed
+- **Critical Launch Deadlock (`SystemProcessRunner` POSIX 64 KB Pipe Buffer):** Fixed a deadlock where `Process.waitUntilExit()` ran before draining `stdout`/`stderr` pipes. On Macs with many open apps or browser tabs where `/bin/ps -axo args` exceeded macOS's 64 KB pipe buffer, `UnboundFS` hung on launch during initial active-mount detection (`"You can't open the application UnboundFS because it is not responding"`). All subprocess runners (`SystemProcessRunner`, `InAppUpdater`, `PersistentCodeSigner`) now drain `stdout` and `stderr` concurrently before `waitUntilExit()`, verified with a 256 KB stdout + 256 KB stderr automated CI regression test.
+
+---
+
 ## [0.2.0-beta.10] — Light & Dark Shear Theme + Dynamic macOS App Icon Switcher
 
 ### Added

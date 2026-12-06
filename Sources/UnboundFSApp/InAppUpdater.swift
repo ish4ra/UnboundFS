@@ -3,6 +3,7 @@
 #if os(macOS)
 import AppKit
 import Foundation
+import OpenMacFUSEBackend
 import UnboundFSCore
 
 /// Normalized progress snapshot for the in-app update download, verification, and install flow.
@@ -373,18 +374,12 @@ struct InAppUpdater: Sendable {
     }
 
     private func runTool(_ executable: String, args: [String]) throws -> (exitCode: Int32, stdout: String, stderr: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        process.waitUntilExit()
-        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return (process.terminationStatus, out, err)
+        let res = try SystemProcessRunner().run(
+            executablePath: executable,
+            arguments: args,
+            environment: [:]
+        )
+        return (res.exitCode, res.stdout, res.stderr)
     }
 
     /// Spawns a detached POSIX shell helper that waits for the current app process to exit,
