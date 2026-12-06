@@ -82,10 +82,11 @@
 
 ### Option 1 — Homebrew (Recommended)
 
-Installs the latest verified Universal DMG via [`ish4ra/homebrew-tap`](https://github.com/ish4ra/homebrew-tap) and avoids macOS Gatekeeper quarantine prompts automatically:
+Installs the latest verified Universal DMG via [`ish4ra/homebrew-tap`](https://github.com/ish4ra/homebrew-tap) and clears the macOS Gatekeeper quarantine flag in one step:
 
 ```sh
-brew install --cask --no-quarantine ish4ra/tap/unboundfs
+brew install --cask ish4ra/tap/unboundfs
+xattr -cr /Applications/UnboundFS.app
 ```
 
 ### Option 2 — Direct DMG Download
