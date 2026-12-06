@@ -2,6 +2,7 @@
 
 #if os(macOS)
 import Foundation
+import OpenMacFUSEBackend
 import UnboundFSCore
 
 enum PersistentCodeSignerError: Error, CustomStringConvertible {
@@ -460,18 +461,12 @@ struct PersistentCodeSigner: Sendable {
     // MARK: - Helpers
 
     private func runTool(_ executable: String, args: [String]) throws -> (exitCode: Int32, stdout: String, stderr: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = args
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        try process.run()
-        process.waitUntilExit()
-        let out = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        let err = String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        return (process.terminationStatus, out, err)
+        let res = try SystemProcessRunner().run(
+            executablePath: executable,
+            arguments: args,
+            environment: [:]
+        )
+        return (res.exitCode, res.stdout, res.stderr)
     }
 }
 #endif

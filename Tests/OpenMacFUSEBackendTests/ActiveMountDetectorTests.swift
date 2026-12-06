@@ -85,4 +85,29 @@ final class ActiveMountDetectorTests: XCTestCase {
         XCTAssertEqual(live, [ActiveManagedMount(bsdName: "disk5s1", mountPoint: "/Volumes/ESD-ISO-2")])
         XCTAssertEqual(stale, [ActiveManagedMount(bsdName: "disk4s1", mountPoint: "/Volumes/ESD-ISO")])
     }
+
+    func testSystemProcessRunnerHandlesLargeStdoutAndStderrWithoutDeadlock() throws {
+        // Emit 256 KB to stdout and 256 KB to stderr simultaneously — far exceeding
+        // macOS/Linux 64 KB POSIX pipe buffers. If stdout/stderr were not drained
+        // concurrently before waitUntilExit(), this would deadlock permanently.
+        let runner = SystemProcessRunner()
+        let script = """
+        awk 'BEGIN {
+            s = "";
+            for (i = 0; i < 64; i++) s = s "A";
+            for (j = 0; j < 4096; j++) {
+                print s;
+                print s > "/dev/stderr";
+            }
+        }'
+        """
+        let result = try runner.run(
+            executablePath: "/bin/sh",
+            arguments: ["-c", script],
+            environment: [:]
+        )
+        XCTAssertEqual(result.exitCode, 0)
+        XCTAssertGreaterThan(result.stdout.utf8.count, 250_000)
+        XCTAssertGreaterThan(result.stderr.utf8.count, 250_000)
+    }
 }

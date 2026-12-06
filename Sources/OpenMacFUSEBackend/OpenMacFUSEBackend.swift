@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import Dispatch
 import Foundation
 import NTFSVolumeInspector
 import UnboundFSCore
@@ -25,6 +26,23 @@ public protocol ProcessRunning: Sendable {
         arguments: [String],
         environment: [String: String]
     ) throws -> ProcessResult
+}
+
+private final class LockedDataBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func set(_ data: Data) {
+        lock.lock()
+        storage = data
+        lock.unlock()
+    }
+
+    func get() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
 }
 
 /// Default `ProcessRunning` implementation backed by `Foundation.Process`.
@@ -54,15 +72,34 @@ public struct SystemProcessRunner: ProcessRunning {
         process.standardError = stderrPipe
 
         try process.run()
-        process.waitUntilExit()
 
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+        // Drain stdout and stderr concurrently BEFORE waitUntilExit() so subprocesses
+        // emitting > 64 KB (e.g. `ps -axo args` when many apps/browser tabs are open)
+        // never fill the POSIX pipe buffer and deadlock the parent process.
+        let stdoutBox = LockedDataBox()
+        let stderrBox = LockedDataBox()
+        let group = DispatchGroup()
+        let queue = DispatchQueue.global(qos: .userInitiated)
+
+        group.enter()
+        queue.async {
+            stdoutBox.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.enter()
+        queue.async {
+            stderrBox.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.wait()
+        process.waitUntilExit()
 
         return ProcessResult(
             exitCode: process.terminationStatus,
-            stdout: String(decoding: stdoutData, as: UTF8.self),
-            stderr: String(decoding: stderrData, as: UTF8.self)
+            stdout: String(decoding: stdoutBox.get(), as: UTF8.self),
+            stderr: String(decoding: stderrBox.get(), as: UTF8.self)
         )
     }
 }
