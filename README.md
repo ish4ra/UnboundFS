@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.11/UnboundFS-0.2.0-beta.11-macOS-universal.dmg"><img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220"></a>&nbsp;&nbsp;<a href="#homebrew"><img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220"></a>
+  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.12/UnboundFS-0.2.0-beta.12-macOS-universal.dmg"><img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220"></a>&nbsp;&nbsp;<a href="#homebrew"><img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220"></a>
 </p>
 
 <p align="center">
@@ -31,7 +31,7 @@
 </p>
 
 > [!IMPORTANT]
-> **UnboundFS is in Public Beta (`v0.2.0-beta.11`).** Physical external NTFS USB & SSD Read/Write,
+> **UnboundFS is in Public Beta (`v0.2.0-beta.12`).** Physical external NTFS USB & SSD Read/Write,
 > 1-Time Persistent App Identity (preserving Full Disk Access across updates), 1-Time Passwordless
 > Mode, zero-click Remembered Drive Auto-R/W, and zero-password in-app updates have been verified
 > on Apple Silicon M1 (`macOS 15.6.1 Sequoia`), while automatic `127.0.0.1` sidebar hiding
@@ -170,7 +170,7 @@ swift test
 # package UnboundFS.app, and create a verified UDZO DMG + SHA-256:
 ./scripts/build-openmacfuse-ntfs3g.sh .build/openmacfuse-ntfs3g
 ./scripts/package-app-bundle.sh .build/UnboundFS.app .build/openmacfuse-ntfs3g
-./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.2.0-beta.11
+./scripts/create-dmg.sh .build/UnboundFS.app .build/dist 0.2.0-beta.12
 ```
 
 See [`docs/research/phase-2b-openmacfuse-spike.md`](docs/research/phase-2b-openmacfuse-spike.md) for details on the pinned static `OpenMacFUSE` + `ntfs-3g 2026.11.30` build, and [`CHANGELOG.md`](CHANGELOG.md) for release history.
