@@ -92,15 +92,39 @@ struct SettingsAndDiagnosticsView: View {
                     ProgressView()
                         .controlSize(.small)
                         .scaleEffect(0.7)
-                    Text("Updating macOS .app icon…")
+                    Text("Updating macOS .app icon & relaunching…")
                         .font(.system(size: 10.4))
                         .foregroundStyle(ShearTheme.silver)
+                }
+            } else if viewModel.pendingBundleIconSync && viewModel.persistentSigningStatus.isActive {
+                VStack(alignment: .leading, spacing: 6) {
+                    if !viewModel.managedReadWriteMounts.isEmpty {
+                        Text("UI updated now. Eject or Disable R/W on active drives to apply the \(viewModel.appearanceMode.displayName) .app icon safely.")
+                            .font(.system(size: 10.3))
+                            .foregroundStyle(ShearTheme.reversedEmber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Button {
+                        viewModel.applyBundleIconAndRelaunch()
+                    } label: {
+                        Label("Apply \(viewModel.appearanceMode.displayName) .app Icon & Relaunch", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11.2, weight: .semibold))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                            .background(ShearTheme.ember.opacity(viewModel.managedReadWriteMounts.isEmpty ? 1.0 : 0.45))
+                            .foregroundStyle(ShearTheme.ink)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!viewModel.managedReadWriteMounts.isEmpty)
                 }
             }
 
             Text(
                 viewModel.persistentSigningStatus.isActive
-                    ? "Switches both the UnboundFS interface and the macOS .app icon in Finder & Applications without resetting Full Disk Access."
+                    ? "Switches both the UnboundFS interface and the macOS .app icon in Finder & Applications (brief clean relaunch keeps Full Disk Access intact)."
                     : "Switches the UnboundFS interface immediately. Enable Persistent App Identity above to also switch the Finder & Applications .app icon."
             )
             .font(.system(size: 10.2))
