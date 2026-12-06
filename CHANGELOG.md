@@ -2,6 +2,14 @@
 
 All notable changes to **UnboundFS** are documented in this file.
 
+## [0.2.0-beta.13] — Fix macOS 15 TCC / Eject `Operation not permitted` After App Icon Switch
+
+### Fixed
+- **macOS 15 TCC Permission & `umount` Preservation Across `.app` Icon Swaps:** Replaced live in-place `FileManager.replaceItemAt` on `/Applications/UnboundFS.app` (which caused macOS 15 Sequoia `tccd` to invalidate the still-running process's unlinked bundle vnode, triggering false Full Disk Access prompts and `umount: Operation not permitted` on Eject) with clean detached swap-and-relaunch (`stageIconSwapAndRelaunchCurrentApp`).
+- **Active-Drive Guard on Icon Swaps:** Switching Dark ↔ Light updates the UI immediately; when no R/W drive is mounted, UnboundFS performs a quick ~0.8 s clean swap-and-relaunch to update the Finder/Applications `.app` icon with 100% intact TCC permissions. When an R/W drive is actively mounted, the bundle is never touched in-place and a safe **Apply .app Icon & Relaunch** button appears once drives are ejected.
+
+---
+
 ## [0.2.0-beta.12] — Unified Dark/Light Theme & Icon Switcher + Native External Drive Desktop Icon
 
 ### Improved

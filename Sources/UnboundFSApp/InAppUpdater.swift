@@ -408,6 +408,9 @@ struct InAppUpdater: Sendable {
             if mv "$STAGED" "$TARGET"; then
                 rm -rf "$BACKUP"
                 [ -n "$CLEANUP" ] && rm -rf "$CLEANUP"
+                /usr/bin/touch "$TARGET" 2>/dev/null || true
+                LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+                [ -x "$LSREG" ] && "$LSREG" -f "$TARGET" >/dev/null 2>&1 || true
                 /usr/bin/open -n "$TARGET"
                 exit 0
             else

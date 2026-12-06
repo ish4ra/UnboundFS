@@ -49,6 +49,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var appearanceMode: AppAppearanceMode
     @Published private(set) var resolvedAppIconVariant: AppIconManager.ResolvedVariant = .dark
     @Published private(set) var isUpdatingAppIcon: Bool = false
+    @Published private(set) var pendingBundleIconSync: Bool = false
     @Published private(set) var autoMountStore: AutoMountDriveStore = AutoMountDriveStore()
     @Published private(set) var passwordlessStatus: PasswordlessHelperStatus = .notInstalled
     @Published private(set) var isUpdatingPasswordlessHelper: Bool = false
@@ -76,7 +77,6 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let plugInPromptController = DrivePlugInPromptWindowController()
     private let desktopShortcuts = DesktopVolumeShortcutManager()
     private let appIconManager = AppIconManager()
-    private var appIconSyncGeneration: Int = 0
     private var promptTracker = NewDrivePromptTracker()
     private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
@@ -225,6 +225,13 @@ final class UnboundFSAppViewModel: ObservableObject {
         UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKeys.appearanceMode)
         applyAppearanceAndIcon()
         log("appearance", "Unified theme & app icon set to \(mode.rawValue)")
+
+        // If Persistent App Identity is active, the on-disk .app icon differs, and no R/W
+        // drive is currently mounted, perform a clean detached swap-and-relaunch (~0.8s)
+        // so Finder/Applications update immediately without invalidating macOS 15 TCC.
+        if pendingBundleIconSync && managedReadWriteMounts.isEmpty {
+            applyBundleIconAndRelaunch()
+        }
     }
 
     func applyAppearanceAndIcon() {
@@ -233,39 +240,54 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
         plugInPromptController.updateAppearance(appearanceMode.nsAppearance)
         resolvedAppIconVariant = appIconManager.applyRunningAppIcon(for: appearanceMode)
-        syncBundledAppIconIfNeeded()
+        refreshPendingBundleIconSync()
     }
 
-    private func syncBundledAppIconIfNeeded() {
-        guard persistentSigningStatus.isActive else { return }
-        let targetIconName = resolvedAppIconVariant.bundleIconFileName
+    func refreshPendingBundleIconSync() {
+        guard persistentSigningStatus.isActive else {
+            pendingBundleIconSync = false
+            return
+        }
         let bundlePath = Bundle.main.bundlePath
-        if PersistentCodeSigner.currentBundleIconFile(forAppAt: bundlePath) == targetIconName {
+        guard bundlePath.hasSuffix(".app") else {
+            pendingBundleIconSync = false
+            return
+        }
+        let targetIconName = resolvedAppIconVariant.bundleIconFileName
+        let currentIconName = PersistentCodeSigner.currentBundleIconFile(forAppAt: bundlePath)
+        pendingBundleIconSync = (currentIconName != nil && currentIconName != targetIconName)
+    }
+
+    func applyBundleIconAndRelaunch() {
+        guard !isUpdatingAppIcon, !isUpdatingPersistentSigning else { return }
+        guard persistentSigningStatus.isActive else { return }
+        guard managedReadWriteMounts.isEmpty else {
+            errorBanner = "Eject or Disable R/W on active drives before applying the new .app icon (UnboundFS will briefly relaunch)."
             return
         }
 
-        appIconSyncGeneration += 1
-        let generation = appIconSyncGeneration
+        let targetIconName = resolvedAppIconVariant.bundleIconFileName
         isUpdatingAppIcon = true
         let signer = codeSigner
 
         Task.detached(priority: .userInitiated) {
             do {
-                let updated = try signer.applyBundledIconToCurrentApp(iconName: targetIconName)
+                let launched = try signer.stageIconSwapAndRelaunchCurrentApp(iconName: targetIconName)
                 await MainActor.run {
-                    if self.appIconSyncGeneration == generation {
+                    if launched {
+                        self.log("appearance", "Staged \(targetIconName).icns with Persistent App Identity; relaunching cleanly")
+                        self.plugInPromptController.dismiss()
+                        self.monitor.stopMonitoring()
+                        NSApplication.shared.terminate(nil)
+                    } else {
                         self.isUpdatingAppIcon = false
-                    }
-                    if updated {
-                        NSWorkspace.shared.noteFileSystemChanged(bundlePath)
-                        self.log("appearance", "Updated .app bundle icon cleanly to \(targetIconName).icns (Persistent App Identity intact)")
+                        self.refreshPendingBundleIconSync()
                     }
                 }
             } catch {
                 await MainActor.run {
-                    if self.appIconSyncGeneration == generation {
-                        self.isUpdatingAppIcon = false
-                    }
+                    self.isUpdatingAppIcon = false
+                    self.refreshPendingBundleIconSync()
                     self.log("appearance", "Skipped .app bundle icon swap: \(error)")
                 }
             }
@@ -383,9 +405,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             let status = signer.currentStatus(forAppAt: bundlePath)
             await MainActor.run {
                 self.persistentSigningStatus = status
-                if status.isActive {
-                    self.syncBundledAppIconIfNeeded()
-                }
+                self.refreshPendingBundleIconSync()
             }
         }
     }
