@@ -63,6 +63,7 @@ final class DesktopVolumeShortcutManager {
                     guard fm.fileExists(atPath: mountPoint) else { continue }
                     if let existingAliasPath = managedShortcutsByMountPoint[mountPoint],
                        fm.fileExists(atPath: existingAliasPath) {
+                        applyExternalDriveIcon(toAliasAt: existingAliasPath)
                         continue
                     }
                     if let createdPath = createDesktopAlias(forMountPoint: mountPoint, in: desktopURL) {
@@ -132,6 +133,7 @@ final class DesktopVolumeShortcutManager {
         guard let icon = Self.loadNativeExternalDriveIcon() else { return }
         // Sets custom icon strictly on the local APFS bookmark alias file (never touches NTFS volume).
         NSWorkspace.shared.setIcon(icon, forFile: aliasPath, options: [])
+        NSWorkspace.shared.noteFileSystemChanged(aliasPath)
     }
 
     private func removeManagedAliasIfSafe(atPath aliasPath: String) {
@@ -160,19 +162,26 @@ final class DesktopVolumeShortcutManager {
         UserDefaults.standard.set(managedShortcutsByMountPoint, forKey: Self.managedPathsDefaultsKey)
     }
 
+    /// Loads Apple's genuine macOS External / Removable Drive `.icns` icon (orange/silver
+    /// disk icon from `IOStorageFamily.kext` / `IOSCSIArchitectureModelFamily.kext`, falling back
+    /// to the root volume's silver disk icon so Desktop aliases never display as a blue folder).
     private static func loadNativeExternalDriveIcon() -> NSImage? {
-        let coreTypesResources = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources"
-        for filename in [
-            "GenericRemovableDiskIcon.icns",
-            "ExternalDiskIcon.icns",
-            "GenericHardDiskIcon.icns"
-        ] {
-            let fullPath = "\(coreTypesResources)/\(filename)"
-            if let image = NSImage(contentsOfFile: fullPath) {
+        let candidatePaths = [
+            "/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/External.icns",
+            "/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/Removable.icns",
+            "/System/Library/Extensions/IOSCSIArchitectureModelFamily.kext/Contents/Resources/Removable.icns",
+            "/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/Internal.icns",
+            "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericHardDiskIcon.icns"
+        ]
+        for fullPath in candidatePaths {
+            if FileManager.default.fileExists(atPath: fullPath),
+               let image = NSImage(contentsOfFile: fullPath),
+               image.isValid {
                 return image
             }
         }
-        return NSWorkspace.shared.icon(for: .volume)
+        // Guaranteed native silver macOS disk icon (same as Macintosh HD) instead of generic folder.
+        return NSWorkspace.shared.icon(forFile: "/")
     }
 }
 #endif

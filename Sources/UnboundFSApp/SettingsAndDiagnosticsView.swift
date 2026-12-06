@@ -34,11 +34,11 @@ struct SettingsAndDiagnosticsView: View {
                 .buttonStyle(.plain)
             }
 
-            appearanceCard
             updatesCard
             generalSettingsCard
             passwordlessModeCard
             persistentSigningCard
+            appearanceCard
             diagnosticsCard
         }
     }
@@ -57,7 +57,7 @@ struct SettingsAndDiagnosticsView: View {
                         .foregroundStyle(ShearTheme.paper)
                 }
                 Spacer()
-                Text(viewModel.resolvedAppIconVariant == .dark ? "Dark Icon" : "Light Icon")
+                Text(viewModel.appearanceMode == .dark ? "Dark" : "Light")
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -72,42 +72,19 @@ struct SettingsAndDiagnosticsView: View {
                     .clipShape(Capsule())
             }
 
-            HStack {
-                Text("Theme")
-                    .font(.system(size: 11))
-                    .foregroundStyle(ShearTheme.silver)
-                Spacer()
-                appearanceSelectorMenu
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("macOS App Icon")
-                        .font(.system(size: 11))
-                        .foregroundStyle(ShearTheme.silver)
-                    Spacer()
-                    Text(viewModel.appIconChoice == .matchTheme ? "Linked to theme" : "Custom icon")
-                        .font(.system(size: 10.2))
-                        .foregroundStyle(ShearTheme.steel)
-                }
-
-                HStack(spacing: 8) {
-                    appIconTile(
-                        choice: .matchTheme,
-                        title: "Auto",
-                        previewVariant: viewModel.resolvedAppIconVariant
-                    )
-                    appIconTile(
-                        choice: .light,
-                        title: "Light",
-                        previewVariant: .light
-                    )
-                    appIconTile(
-                        choice: .dark,
-                        title: "Dark",
-                        previewVariant: .dark
-                    )
-                }
+            HStack(spacing: 10) {
+                unifiedThemeTile(
+                    mode: .dark,
+                    title: "Dark",
+                    subtitle: "Dark UI & Icon",
+                    previewVariant: .dark
+                )
+                unifiedThemeTile(
+                    mode: .light,
+                    title: "Light",
+                    subtitle: "Light UI & Icon",
+                    previewVariant: .light
+                )
             }
 
             if viewModel.isUpdatingAppIcon {
@@ -123,8 +100,8 @@ struct SettingsAndDiagnosticsView: View {
 
             Text(
                 viewModel.persistentSigningStatus.isActive
-                    ? "Updates both the UnboundFS interface and the macOS .app icon in Finder & Applications without resetting Full Disk Access."
-                    : "Theme updates instantly. Enable Persistent App Identity below to also switch the Finder & Applications .app icon without resetting Full Disk Access."
+                    ? "Switches both the UnboundFS interface and the macOS .app icon in Finder & Applications without resetting Full Disk Access."
+                    : "Switches the UnboundFS interface immediately. Enable Persistent App Identity above to also switch the Finder & Applications .app icon."
             )
             .font(.system(size: 10.2))
             .foregroundStyle(ShearTheme.steel)
@@ -140,100 +117,57 @@ struct SettingsAndDiagnosticsView: View {
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
-    private var appearanceSelectorMenu: some View {
-        HStack(spacing: 3) {
-            ForEach(AppAppearanceMode.allCases) { mode in
-                let isSelected = (mode == viewModel.appearanceMode)
-                Button {
-                    if !isSelected {
-                        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                            viewModel.setAppearanceMode(mode)
-                        }
-                    }
-                } label: {
-                    Text(mode.displayName)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? ShearTheme.ink : ShearTheme.silver)
-                        .frame(width: 58, height: 22)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
-                                .fill(isSelected ? ShearTheme.ember : Color.clear)
-                        )
-                        .shadow(
-                            color: isSelected ? ShearTheme.ember.opacity(0.28) : .clear,
-                            radius: 3,
-                            y: 1
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(ShearTheme.graphite)
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(ShearTheme.controlStroke, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    private func appIconTile(
-        choice: AppIconChoice,
+    private func unifiedThemeTile(
+        mode: AppAppearanceMode,
         title: String,
+        subtitle: String,
         previewVariant: AppIconManager.ResolvedVariant
     ) -> some View {
-        let isSelected = (viewModel.appIconChoice == choice)
+        let isSelected = (viewModel.appearanceMode == mode)
         return Button {
             if !isSelected {
                 withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
-                    viewModel.setAppIconChoice(choice)
+                    viewModel.setAppearanceMode(mode)
                 }
             }
         } label: {
-            VStack(spacing: 5) {
-                ZStack(alignment: .bottomTrailing) {
-                    if let iconImage = AppIconManager.loadBundledIcon(variant: previewVariant) {
-                        Image(nsImage: iconImage)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: 34, height: 34)
-                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    } else {
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(previewVariant == .dark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color(red: 0.94, green: 0.95, blue: 0.97))
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                Image(systemName: previewVariant == .dark ? "moon.fill" : "sun.max.fill")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(ShearTheme.ember)
-                            )
-                    }
-
-                    if choice == .matchTheme {
-                        Image(systemName: "circle.lefthalf.filled")
-                            .font(.system(size: 9.5, weight: .bold))
-                            .foregroundStyle(ShearTheme.pureWhite)
-                            .padding(2.5)
-                            .background(ShearTheme.ember)
-                            .clipShape(Circle())
-                            .offset(x: 3, y: 3)
-                    }
+            VStack(spacing: 6) {
+                if let iconImage = AppIconManager.loadBundledIcon(variant: previewVariant) {
+                    Image(nsImage: iconImage)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 40, height: 40)
+                        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                } else {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(previewVariant == .dark ? Color(red: 0.08, green: 0.09, blue: 0.11) : Color(red: 0.94, green: 0.95, blue: 0.97))
+                        .frame(width: 40, height: 40)
+                        .overlay(
+                            Image(systemName: previewVariant == .dark ? "moon.fill" : "sun.max.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(ShearTheme.ember)
+                        )
                 }
 
-                Text(title)
-                    .font(.system(size: 10.6, weight: isSelected ? .semibold : .medium))
-                    .lineLimit(1)
-                    .foregroundStyle(isSelected ? ShearTheme.reversedEmber : ShearTheme.silver)
+                VStack(spacing: 1.5) {
+                    Text(title)
+                        .font(.system(size: 11.4, weight: isSelected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .foregroundStyle(isSelected ? ShearTheme.reversedEmber : ShearTheme.paper)
+                    Text(subtitle)
+                        .font(.system(size: 9.8))
+                        .lineLimit(1)
+                        .foregroundStyle(ShearTheme.steel)
+                }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 7)
-            .padding(.horizontal, 6)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 8)
             .background(isSelected ? ShearTheme.ember.opacity(0.14) : ShearTheme.graphite)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(isSelected ? ShearTheme.ember : ShearTheme.controlStroke, lineWidth: isSelected ? 1.4 : 1)
+                    .stroke(isSelected ? ShearTheme.ember : ShearTheme.controlStroke, lineWidth: isSelected ? 1.5 : 1)
             )
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())
