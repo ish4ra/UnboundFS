@@ -869,7 +869,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         return raw
     }
 
-    private static func isBusyUnmountError(_ error: Error) -> Bool {
+    private nonisolated static func isBusyUnmountError(_ error: Error) -> Bool {
         let raw = "\(error)"
         return raw.localizedCaseInsensitiveContains("Resource busy")
             || raw.localizedCaseInsensitiveContains("busy")
@@ -971,16 +971,18 @@ final class UnboundFSAppViewModel: ObservableObject {
                         mountPoint: primaryMount.mountPoint
                     )
 
+                    let cleanedItemsSnapshot = totalCleanedItems
+                    let reclaimedBytesSnapshot = totalReclaimedBytes
                     await MainActor.run {
                         for mount in matchingDiskMounts {
                             self.managedReadWriteMounts.removeValue(forKey: mount.bsdName)
                             self.inspectedReportsByBSD.removeValue(forKey: mount.bsdName)
                         }
                         self.inspectedReportsByBSD.removeValue(forKey: drive.id)
-                        if totalCleanedItems > 0 {
-                            let reclaimed = DriveDiagnosticsPresenter.formatByteCount(totalReclaimedBytes)
-                            self.log("clean", "Pre-eject cleaned \(totalCleanedItems) macOS metadata item(s) (\(reclaimed)) on /dev/\(drive.wholeDiskBSDName)")
-                            self.statusBanner = "Cleaned \(totalCleanedItems) macOS junk item\(totalCleanedItems == 1 ? "" : "s") (\(reclaimed)) and safely ejected \(drive.volumeName)."
+                        if cleanedItemsSnapshot > 0 {
+                            let reclaimed = DriveDiagnosticsPresenter.formatByteCount(reclaimedBytesSnapshot)
+                            self.log("clean", "Pre-eject cleaned \(cleanedItemsSnapshot) macOS metadata item(s) (\(reclaimed)) on /dev/\(drive.wholeDiskBSDName)")
+                            self.statusBanner = "Cleaned \(cleanedItemsSnapshot) macOS junk item\(cleanedItemsSnapshot == 1 ? "" : "s") (\(reclaimed)) and safely ejected \(drive.volumeName)."
                         } else {
                             self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
                         }
@@ -990,15 +992,16 @@ final class UnboundFSAppViewModel: ObservableObject {
                         self.drainPendingAutoMountQueue()
                     }
                 } catch {
+                    let failedMountPoint = activeMountForError
                     let blockers: [BlockingVolumeProcess] = Self.isBusyUnmountError(error)
-                        ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: activeMountForError)
+                        ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: failedMountPoint)
                         : []
                     await MainActor.run {
                         self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error) (blockers=\(blockers.count))")
                         if !blockers.isEmpty {
                             self.blockingProcessesAlert = VolumeBlockerAlert(
                                 drive: drive,
-                                mountPoint: activeMountForError,
+                                mountPoint: failedMountPoint,
                                 action: .eject,
                                 processes: blockers
                             )
@@ -1214,13 +1217,15 @@ final class UnboundFSAppViewModel: ObservableObject {
                 }
             }
 
+            let succeededSnapshot = succeededBSDs
+            let failureSnapshot = firstFailure
             await MainActor.run {
-                for bsd in succeededBSDs {
+                for bsd in succeededSnapshot {
                     self.managedReadWriteMounts.removeValue(forKey: bsd)
                 }
                 self.isPerformingBulkAction = false
-                if let failure = firstFailure {
-                    self.log("bulk", "Disable All R/W completed \(succeededBSDs.count)/\(mounts.count); failed on /dev/\(failure.mount.bsdName): \(failure.error)")
+                if let failure = failureSnapshot {
+                    self.log("bulk", "Disable All R/W completed \(succeededSnapshot.count)/\(mounts.count); failed on /dev/\(failure.mount.bsdName): \(failure.error)")
                     if !failure.blockers.isEmpty,
                        let drive = drivesSnapshot.first(where: { $0.id == failure.mount.bsdName }) {
                         self.blockingProcessesAlert = VolumeBlockerAlert(
@@ -1231,12 +1236,12 @@ final class UnboundFSAppViewModel: ObservableObject {
                         )
                         self.errorBanner = nil
                     } else {
-                        self.errorBanner = "Switched \(succeededBSDs.count) of \(mounts.count) drive(s) to Read-Only; failed on \(failure.mount.mountPoint): \(failure.error)"
+                        self.errorBanner = "Switched \(succeededSnapshot.count) of \(mounts.count) drive(s) to Read-Only; failed on \(failure.mount.mountPoint): \(failure.error)"
                     }
                     self.statusBanner = nil
                 } else {
-                    self.log("bulk", "Disabled R/W on all \(succeededBSDs.count) active mount(s)")
-                    self.statusBanner = "Switched all \(succeededBSDs.count) active drive\(succeededBSDs.count == 1 ? "" : "s") back to Read-Only."
+                    self.log("bulk", "Disabled R/W on all \(succeededSnapshot.count) active mount(s)")
+                    self.statusBanner = "Switched all \(succeededSnapshot.count) active drive\(succeededSnapshot.count == 1 ? "" : "s") back to Read-Only."
                 }
                 self.refresh(updateBanner: false)
                 self.drainPendingAutoMountQueue()
@@ -1611,9 +1616,10 @@ final class UnboundFSAppViewModel: ObservableObject {
                     lastError = error
                 }
             }
+            let finalError = lastError
             await MainActor.run {
-                if let lastError {
-                    self.errorBanner = "Could not switch all drives back to Read-Only before quitting: \(lastError)"
+                if let finalError {
+                    self.errorBanner = "Could not switch all drives back to Read-Only before quitting: \(finalError)"
                     self.statusBanner = nil
                 } else {
                     self.managedReadWriteMounts.removeAll()
