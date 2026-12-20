@@ -65,7 +65,11 @@ public enum DiagnosticsReportBuilder {
         drives: [DetectedDrive],
         activeReadWriteMounts: [String: String],
         entries: [DiagnosticsEntry],
-        openMacFUSELogTail: String? = nil
+        openMacFUSELogTail: String? = nil,
+        fullDiskAccessGranted: Bool? = nil,
+        passwordlessModeSummary: String? = nil,
+        persistentSigningSummary: String? = nil,
+        appearanceMode: String? = nil
     ) -> String {
         var lines: [String] = []
         lines.append("# UnboundFS Diagnostics Report")
@@ -74,6 +78,18 @@ public enum DiagnosticsReportBuilder {
         lines.append("- OS: `\(osVersion)`")
         lines.append("- Architecture: `\(architecture)`")
         lines.append("- Update Channel: `\(updateChannel.rawValue)`")
+        if let fda = fullDiskAccessGranted {
+            lines.append("- Full Disk Access: `\(fda ? "granted" : "not_granted")`")
+        }
+        if let passwordless = passwordlessModeSummary {
+            lines.append("- Passwordless Helper: `\(passwordless)`")
+        }
+        if let signing = persistentSigningSummary {
+            lines.append("- Persistent App Identity: `\(signing)`")
+        }
+        if let theme = appearanceMode {
+            lines.append("- Theme: `\(theme)`")
+        }
         lines.append("- Detected External NTFS Drives: `\(drives.count)`")
         lines.append("- Active UnboundFS R/W Mounts: `\(activeReadWriteMounts.count)`")
 

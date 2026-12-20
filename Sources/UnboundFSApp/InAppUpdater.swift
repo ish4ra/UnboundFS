@@ -154,7 +154,7 @@ private final class ProgressDownloadDelegate: NSObject, URLSessionDownloadDelega
 /// Works seamlessly on ad-hoc signed macOS builds without requiring a paid Apple
 /// Developer Program certificate, while keeping Stable and Beta channels distinct.
 struct InAppUpdater: Sendable {
-    static let releasesAPIURL = URL(string: "https://api.github.com/repos/ish4ra/UnboundFS/releases?per_page=20")!
+    static let releasesAPIURL = URL(string: "https://api.github.com/repos/ish4ra/UnboundFS/releases?per_page=50")!
 
     static var currentAppVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0-alpha.1"

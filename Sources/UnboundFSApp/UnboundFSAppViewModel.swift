@@ -11,10 +11,31 @@ import UnboundFSCore
 import UnboundFSDriveMonitor
 
 /// Tracks an external NTFS partition currently mounted Read/Write via OpenMacFUSE + `ntfs-3g`.
-struct ManagedReadWriteMount: Equatable {
+struct ManagedReadWriteMount: Equatable, Sendable {
     let bsdName: String
     let mountPoint: String
     let safetyReport: VolumeSafetyReport?
+}
+
+/// Identifies the operation that failed because another process held open files on the volume.
+enum BlockedVolumeAction: Equatable {
+    case eject
+    case disableReadWrite
+
+    var actionLabel: String {
+        switch self {
+        case .eject: return "Eject"
+        case .disableReadWrite: return "Disable R/W"
+        }
+    }
+}
+
+/// Actionable alert payload listing the specific macOS apps/processes blocking unmount or Eject.
+struct VolumeBlockerAlert: Equatable {
+    let drive: DetectedDrive
+    let mountPoint: String
+    let action: BlockedVolumeAction
+    let processes: [BlockingVolumeProcess]
 }
 
 @MainActor
@@ -25,6 +46,7 @@ final class UnboundFSAppViewModel: ObservableObject {
         static let openInFinderOnMount = "UnboundFS.OpenInFinderOnMountV2"
         static let promptOnDriveConnect = "UnboundFS.PromptOnDriveConnect"
         static let showActiveDrivesOnDesktop = "UnboundFS.ShowActiveDrivesOnDesktop"
+        static let cleanMacOSJunkOnEject = "UnboundFS.CleanMacOSJunkOnEject"
         static let appearanceMode = "UnboundFS.AppearanceMode"
         static let dismissedPasswordlessBanner = "UnboundFS.DismissedPasswordlessBanner"
         static let dismissedPersistentSigningBanner = "UnboundFS.DismissedPersistentSigningBanner"
@@ -40,12 +62,14 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var inspectedReportsByBSD: [String: VolumeSafetyReport] = [:]
     @Published private(set) var inspectedImageReport: VolumeSafetyReport?
     @Published private(set) var busyDriveID: String?
+    @Published private(set) var isPerformingBulkAction: Bool = false
     @Published private(set) var updateState: UpdateState = .idle
     @Published private(set) var updateChannel: UpdateChannel
     @Published private(set) var checkUpdatesOnLaunch: Bool
     @Published private(set) var openInFinderOnMount: Bool
     @Published private(set) var promptOnDriveConnect: Bool
     @Published private(set) var showActiveDrivesOnDesktop: Bool
+    @Published private(set) var cleanMacOSJunkOnEject: Bool
     @Published private(set) var appearanceMode: AppAppearanceMode
     @Published private(set) var resolvedAppIconVariant: AppIconManager.ResolvedVariant = .dark
     @Published private(set) var isUpdatingAppIcon: Bool = false
@@ -57,9 +81,11 @@ final class UnboundFSAppViewModel: ObservableObject {
     @Published private(set) var isUpdatingPersistentSigning: Bool = false
     @Published private(set) var launchAtLoginEnabled: Bool = false
     @Published private(set) var diagnosticEventCount: Int = 0
+    @Published private(set) var recentDiagnosticEntries: [DiagnosticsEntry] = []
     @Published var pendingReadWriteConfirmationDrive: DetectedDrive?
     @Published var pendingJournalRecoveryDrive: DetectedDrive?
     @Published var pendingQuitConfirmation: Bool = false
+    @Published var blockingProcessesAlert: VolumeBlockerAlert?
     @Published var needsFullDiskAccessPrompt: Bool = false
     @Published private(set) var hasFullDiskAccess: Bool = true
     @Published var dismissedSetupBanner: Bool = false
@@ -78,6 +104,7 @@ final class UnboundFSAppViewModel: ObservableObject {
     private let desktopShortcuts = DesktopVolumeShortcutManager()
     private let appIconManager = AppIconManager()
     private var promptTracker = NewDrivePromptTracker()
+    private var pendingAutoMountQueue: [DetectedDrive] = []
     private let startupGraceDeadline = Date().addingTimeInterval(2.0)
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
@@ -123,6 +150,12 @@ final class UnboundFSAppViewModel: ObservableObject {
             self.showActiveDrivesOnDesktop = defaults.bool(forKey: DefaultsKeys.showActiveDrivesOnDesktop)
         } else {
             self.showActiveDrivesOnDesktop = true
+        }
+
+        if defaults.object(forKey: DefaultsKeys.cleanMacOSJunkOnEject) != nil {
+            self.cleanMacOSJunkOnEject = defaults.bool(forKey: DefaultsKeys.cleanMacOSJunkOnEject)
+        } else {
+            self.cleanMacOSJunkOnEject = false
         }
 
         if let savedAppearance = defaults.string(forKey: DefaultsKeys.appearanceMode),
@@ -185,16 +218,26 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
     }
 
-    func refresh() {
-        errorBanner = nil
+    func refresh(updateBanner: Bool = true) {
+        if updateBanner {
+            errorBanner = nil
+        }
         refreshFullDiskAccessStatus()
         let updated = monitor.refreshNow()
         reconcileDrives(updated)
         syncLiveOpenMacFUSEMounts(reason: "refresh")
-        log("drives", "Manual refresh detected \(drives.count) external NTFS volume(s)")
-        statusBanner = drives.isEmpty
-            ? "Scanned external disks — no external NTFS volumes connected."
-            : "Found \(drives.count) external NTFS volume\(drives.count == 1 ? "" : "s")."
+        if updateBanner {
+            log("drives", "Manual refresh detected \(drives.count) external NTFS volume(s)")
+            statusBanner = drives.isEmpty
+                ? "Scanned external disks — no external NTFS volumes connected."
+                : "Found \(drives.count) external NTFS volume\(drives.count == 1 ? "" : "s")."
+        }
+    }
+
+    /// Refreshes live total/available space metrics for all active R/W mounts when the popover opens.
+    func refreshActiveMountCapacities() {
+        guard !managedReadWriteMounts.isEmpty else { return }
+        mergeManagedMountsIntoDriveList()
     }
 
     func setOpenInFinderOnMount(_ enabled: Bool) {
@@ -217,6 +260,12 @@ final class UnboundFSAppViewModel: ObservableObject {
         UserDefaults.standard.set(enabled, forKey: DefaultsKeys.showActiveDrivesOnDesktop)
         syncDesktopShortcuts()
         log("settings", "Show active R/W drives on Desktop set to \(enabled)")
+    }
+
+    func setCleanMacOSJunkOnEject(_ enabled: Bool) {
+        cleanMacOSJunkOnEject = enabled
+        UserDefaults.standard.set(enabled, forKey: DefaultsKeys.cleanMacOSJunkOnEject)
+        log("settings", "Auto-clean macOS metadata junk before ejecting set to \(enabled)")
     }
 
     func setAppearanceMode(_ mode: AppAppearanceMode) {
@@ -526,8 +575,37 @@ final class UnboundFSAppViewModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
     }
 
+    /// Cleanly relaunches the running `UnboundFS.app` (for example after granting Full Disk Access)
+    /// without modifying the app bundle. Guarded so active R/W mounts are never abandoned.
+    func relaunchAppCleanly() {
+        guard managedReadWriteMounts.isEmpty else {
+            errorBanner = "Eject or Disable R/W on active drives before relaunching UnboundFS."
+            return
+        }
+        let bundlePath = Bundle.main.bundlePath
+        guard bundlePath.hasSuffix(".app") else {
+            errorBanner = "Relaunch is only available when running from UnboundFS.app."
+            return
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "sleep 0.6; /usr/bin/open -n \"$1\"", "_", bundlePath]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            log("app", "Scheduled clean relaunch for \(bundlePath)")
+            terminateNow()
+        } catch {
+            log("app", "Clean relaunch failed: \(error)")
+            errorBanner = "Could not relaunch automatically: \(error.localizedDescription)"
+        }
+    }
+
     func inspectPhysicalDrive(_ drive: DetectedDrive) {
-        guard busyDriveID == nil else { return }
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
         guard let coordinator else {
             errorBanner = "Bundled mount helpers are unavailable when running outside UnboundFS.app."
             return
@@ -535,6 +613,7 @@ final class UnboundFSAppViewModel: ObservableObject {
 
         busyDriveID = drive.id
         errorBanner = nil
+        blockingProcessesAlert = nil
         needsFullDiskAccessPrompt = false
         statusBanner = "Inspecting \(drive.volumeName) strictly read-only…"
         log("inspect", "Starting raw O_RDONLY inspection for /dev/\(drive.id)")
@@ -554,6 +633,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                         self.statusBanner = "Read-only inspection complete for \(drive.volumeName): \(report.verdict.rawValue)."
                     }
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
             } catch {
                 await MainActor.run {
@@ -561,19 +641,22 @@ final class UnboundFSAppViewModel: ObservableObject {
                     self.errorBanner = "\(error)"
                     self.statusBanner = nil
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
             }
         }
     }
 
     func requestEnableReadWrite(_ drive: DetectedDrive) {
-        guard busyDriveID == nil else { return }
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
+        blockingProcessesAlert = nil
         pendingJournalRecoveryDrive = nil
         pendingReadWriteConfirmationDrive = drive
     }
 
     func requestRecoverAndEnableReadWrite(_ drive: DetectedDrive) {
-        guard busyDriveID == nil else { return }
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
+        blockingProcessesAlert = nil
         pendingReadWriteConfirmationDrive = nil
         pendingJournalRecoveryDrive = drive
     }
@@ -593,6 +676,14 @@ final class UnboundFSAppViewModel: ObservableObject {
             log("auto-mount", "Removed \(drive.volumeName) (\(drive.persistentIdentityKey)) from automatic R/W list")
         }
         persistAutoMountStore()
+    }
+
+    func forgetRememberedAutoMountDrive(identityKey: String) {
+        let label = autoMountStore.rulesByIdentity[identityKey]?.volumeName ?? identityKey
+        autoMountStore.forget(identityKey: identityKey)
+        persistAutoMountStore()
+        log("auto-mount", "Forgot remembered auto-R/W drive \(label) (\(identityKey))")
+        statusBanner = "Removed \(label) from remembered auto-R/W drives."
     }
 
     func clearAllRememberedAutoMountDrives() {
@@ -632,7 +723,8 @@ final class UnboundFSAppViewModel: ObservableObject {
     ) {
         pendingReadWriteConfirmationDrive = nil
         pendingJournalRecoveryDrive = nil
-        guard busyDriveID == nil else { return }
+        blockingProcessesAlert = nil
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
         guard let coordinator else {
             errorBanner = "Bundled mount helpers are unavailable when running outside UnboundFS.app."
             return
@@ -668,6 +760,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                     self.statusBanner = "\(drive.volumeName) is already mounted Read/Write at \(existing.mountPoint)."
                     self.errorBanner = nil
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
                 return
             }
@@ -702,6 +795,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                                 self.statusBanner = "\(drive.volumeName) is mounted Read/Write at \(existing.mountPoint)."
                                 self.errorBanner = nil
                                 self.busyDriveID = nil
+                                self.drainPendingAutoMountQueue()
                             }
                             return
                         }
@@ -753,6 +847,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                         }
                     }
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
             } catch {
                 await MainActor.run {
@@ -760,6 +855,7 @@ final class UnboundFSAppViewModel: ObservableObject {
                     self.errorBanner = Self.friendlyMountErrorMessage(for: error, volumeName: drive.volumeName)
                     self.statusBanner = nil
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
             }
         }
@@ -773,12 +869,21 @@ final class UnboundFSAppViewModel: ObservableObject {
         return raw
     }
 
+    private static func isBusyUnmountError(_ error: Error) -> Bool {
+        let raw = "\(error)"
+        return raw.localizedCaseInsensitiveContains("Resource busy")
+            || raw.localizedCaseInsensitiveContains("busy")
+            || raw.localizedCaseInsensitiveContains("in use")
+            || raw.localizedCaseInsensitiveContains("EBUSY")
+    }
+
     func switchToReadOnly(_ drive: DetectedDrive) {
-        guard busyDriveID == nil else { return }
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
         guard let managed = managedReadWriteMounts[drive.id], let coordinator else { return }
 
         promptTracker.markPrompted(drive.id)
         plugInPromptController.dismiss(ifMatching: drive.id)
+        blockingProcessesAlert = nil
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Flushing and switching \(drive.volumeName) back to Read-Only…"
@@ -792,67 +897,480 @@ final class UnboundFSAppViewModel: ObservableObject {
                     self.log("unmount-ro", "Switched /dev/\(drive.id) back to Read-Only")
                     self.statusBanner = "\(drive.volumeName) switched safely back to macOS Read-Only."
                     self.busyDriveID = nil
-                    self.refresh()
+                    self.refresh(updateBanner: false)
+                    self.drainPendingAutoMountQueue()
                 }
             } catch {
+                let blockers: [BlockingVolumeProcess] = Self.isBusyUnmountError(error)
+                    ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: managed.mountPoint)
+                    : []
                 await MainActor.run {
-                    self.log("unmount-ro", "Failed switching /dev/\(drive.id) to Read-Only: \(error)")
-                    self.errorBanner = "\(error)"
+                    self.log("unmount-ro", "Failed switching /dev/\(drive.id) to Read-Only: \(error) (blockers=\(blockers.count))")
+                    if !blockers.isEmpty {
+                        self.blockingProcessesAlert = VolumeBlockerAlert(
+                            drive: drive,
+                            mountPoint: managed.mountPoint,
+                            action: .disableReadWrite,
+                            processes: blockers
+                        )
+                        self.errorBanner = nil
+                    } else {
+                        self.errorBanner = "\(error)"
+                    }
                     self.statusBanner = nil
                     self.busyDriveID = nil
+                    self.drainPendingAutoMountQueue()
                 }
             }
         }
     }
 
     func safeEject(_ drive: DetectedDrive) {
-        guard busyDriveID == nil else { return }
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
         promptTracker.markPrompted(drive.id)
         plugInPromptController.dismiss(ifMatching: drive.id)
+        blockingProcessesAlert = nil
         busyDriveID = drive.id
         errorBanner = nil
         statusBanner = "Safely ejecting \(drive.volumeName)…"
         log("eject", "Safe eject requested for /dev/\(drive.id) (wholeDisk=\(drive.wholeDiskBSDName))")
 
-        if let managed = managedReadWriteMounts[drive.id], let coordinator {
+        let shouldCleanJunk = cleanMacOSJunkOnEject
+        let matchingDiskMounts = managedReadWriteMounts.values
+            .filter { DiskArbitrationDescriptionParser.wholeDiskName(from: $0.bsdName) == drive.wholeDiskBSDName }
+            .sorted { $0.bsdName < $1.bsdName }
+
+        if !matchingDiskMounts.isEmpty, let coordinator {
+            let primaryMount = managedReadWriteMounts[drive.id] ?? matchingDiskMounts[0]
+            let siblingMounts = matchingDiskMounts.filter { $0.bsdName != primaryMount.bsdName }
+
             Task.detached(priority: .userInitiated) {
+                var totalCleanedItems = 0
+                var totalReclaimedBytes: UInt64 = 0
+                var activeMountForError = primaryMount.mountPoint
+
                 do {
+                    if shouldCleanJunk {
+                        for mount in matchingDiskMounts {
+                            let cleanRes = MacOSMetadataCleaner.clean(volumeMountPoint: mount.mountPoint)
+                            totalCleanedItems += cleanRes.totalItemsRemoved
+                            totalReclaimedBytes &+= cleanRes.bytesReclaimed
+                        }
+                    }
+
+                    // On multi-partition NTFS SSDs, switch any sibling R/W partitions on the same
+                    // whole disk to Read-Only first so `diskutil eject /dev/<wholeDisk>` succeeds cleanly.
+                    for sibling in siblingMounts {
+                        activeMountForError = sibling.mountPoint
+                        try coordinator.switchToReadOnly(bsdName: sibling.bsdName, mountPoint: sibling.mountPoint)
+                    }
+
+                    activeMountForError = primaryMount.mountPoint
                     try coordinator.safeEjectManagedMount(
                         wholeDiskBSDName: drive.wholeDiskBSDName,
-                        mountPoint: managed.mountPoint
+                        mountPoint: primaryMount.mountPoint
                     )
+
                     await MainActor.run {
-                        self.managedReadWriteMounts.removeValue(forKey: drive.id)
+                        for mount in matchingDiskMounts {
+                            self.managedReadWriteMounts.removeValue(forKey: mount.bsdName)
+                            self.inspectedReportsByBSD.removeValue(forKey: mount.bsdName)
+                        }
                         self.inspectedReportsByBSD.removeValue(forKey: drive.id)
-                        self.log("eject", "Safely ejected managed R/W drive /dev/\(drive.wholeDiskBSDName)")
-                        self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
+                        if totalCleanedItems > 0 {
+                            let reclaimed = DriveDiagnosticsPresenter.formatByteCount(totalReclaimedBytes)
+                            self.log("clean", "Pre-eject cleaned \(totalCleanedItems) macOS metadata item(s) (\(reclaimed)) on /dev/\(drive.wholeDiskBSDName)")
+                            self.statusBanner = "Cleaned \(totalCleanedItems) macOS junk item\(totalCleanedItems == 1 ? "" : "s") (\(reclaimed)) and safely ejected \(drive.volumeName)."
+                        } else {
+                            self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
+                        }
+                        self.log("eject", "Safely ejected managed R/W drive /dev/\(drive.wholeDiskBSDName) (partitions=\(matchingDiskMounts.count))")
                         self.busyDriveID = nil
-                        self.refresh()
+                        self.refresh(updateBanner: false)
+                        self.drainPendingAutoMountQueue()
                     }
                 } catch {
+                    let blockers: [BlockingVolumeProcess] = Self.isBusyUnmountError(error)
+                        ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: activeMountForError)
+                        : []
                     await MainActor.run {
-                        self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error)")
-                        self.errorBanner = "\(error)"
+                        self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error) (blockers=\(blockers.count))")
+                        if !blockers.isEmpty {
+                            self.blockingProcessesAlert = VolumeBlockerAlert(
+                                drive: drive,
+                                mountPoint: activeMountForError,
+                                action: .eject,
+                                processes: blockers
+                            )
+                            self.errorBanner = nil
+                        } else {
+                            self.errorBanner = "\(error)"
+                        }
                         self.statusBanner = nil
                         self.busyDriveID = nil
+                        self.drainPendingAutoMountQueue()
                     }
                 }
             }
             return
         }
 
+        let roMountPoint = drive.mountPoint
         Task {
             do {
                 try await monitor.safeEject(drive: drive)
                 self.inspectedReportsByBSD.removeValue(forKey: drive.id)
                 self.log("eject", "Safely ejected /dev/\(drive.wholeDiskBSDName)")
                 self.statusBanner = "Safely ejected \(drive.volumeName). You can unplug the drive."
+                self.refresh(updateBanner: false)
             } catch {
-                self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error)")
-                self.errorBanner = "\(error)"
+                let blockers: [BlockingVolumeProcess]
+                if let mountPoint = roMountPoint, Self.isBusyUnmountError(error) {
+                    blockers = await Task.detached(priority: .userInitiated) {
+                        VolumeProcessInspector.inspectBlockingProcesses(mountPoint: mountPoint)
+                    }.value
+                } else {
+                    blockers = []
+                }
+                self.log("eject", "Safe eject failed for /dev/\(drive.id): \(error) (blockers=\(blockers.count))")
+                if !blockers.isEmpty, let mountPoint = roMountPoint {
+                    self.blockingProcessesAlert = VolumeBlockerAlert(
+                        drive: drive,
+                        mountPoint: mountPoint,
+                        action: .eject,
+                        processes: blockers
+                    )
+                    self.errorBanner = nil
+                } else {
+                    self.errorBanner = "\(error)"
+                }
                 self.statusBanner = nil
             }
             self.busyDriveID = nil
+            self.drainPendingAutoMountQueue()
+        }
+    }
+
+    // MARK: - Open-File Blocker Resolution
+
+    func dismissBlockingProcessesAlert() {
+        blockingProcessesAlert = nil
+    }
+
+    func retryBlockedAction() {
+        guard let alert = blockingProcessesAlert else { return }
+        blockingProcessesAlert = nil
+        switch alert.action {
+        case .eject:
+            safeEject(alert.drive)
+        case .disableReadWrite:
+            switchToReadOnly(alert.drive)
+        }
+    }
+
+    /// Returns `true` only for regular GUI user applications (excluding Finder and system daemons)
+    /// that can be safely asked to quit cleanly via standard Apple Events (`NSRunningApplication.terminate`).
+    func canGracefullyTerminate(pid: Int32) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return app.activationPolicy == .regular && app.bundleIdentifier != "com.apple.finder"
+    }
+
+    func terminateBlockingApp(pid: Int32) {
+        guard let app = NSRunningApplication(processIdentifier: pid),
+              app.activationPolicy == .regular,
+              app.bundleIdentifier != "com.apple.finder" else {
+            return
+        }
+        let appName = app.localizedName ?? "PID \(pid)"
+        app.terminate()
+        log("eject", "Sent graceful Quit request to blocking app \(appName) (PID \(pid))")
+
+        guard let alert = blockingProcessesAlert else { return }
+        let mountPoint = alert.mountPoint
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            guard let self, let currentAlert = self.blockingProcessesAlert,
+                  currentAlert.mountPoint == mountPoint else { return }
+            let remaining = await Task.detached(priority: .userInitiated) {
+                VolumeProcessInspector.inspectBlockingProcesses(mountPoint: mountPoint)
+            }.value
+            if remaining.isEmpty {
+                self.blockingProcessesAlert = nil
+                self.statusBanner = "\(appName) closed — \(currentAlert.drive.volumeName) is ready to \(currentAlert.action.actionLabel)."
+            } else {
+                self.blockingProcessesAlert = VolumeBlockerAlert(
+                    drive: currentAlert.drive,
+                    mountPoint: currentAlert.mountPoint,
+                    action: currentAlert.action,
+                    processes: remaining
+                )
+            }
+        }
+    }
+
+    // MARK: - On-Demand macOS Metadata Junk Cleaner & Drive Utilities
+
+    func cleanMacOSJunk(for drive: DetectedDrive) {
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
+        guard let managed = managedReadWriteMounts[drive.id] else {
+            errorBanner = "Enable Read/Write on \(drive.volumeName) first to clean macOS .DS_Store & AppleDouble junk."
+            return
+        }
+
+        busyDriveID = drive.id
+        errorBanner = nil
+        statusBanner = "Scanning \(drive.volumeName) for macOS .DS_Store & AppleDouble junk…"
+        log("clean", "Starting on-demand macOS metadata clean at \(managed.mountPoint)")
+
+        Task.detached(priority: .userInitiated) {
+            let result = MacOSMetadataCleaner.clean(volumeMountPoint: managed.mountPoint)
+            await MainActor.run {
+                self.log("clean", "\(drive.volumeName): removed \(result.filesRemoved) file(s), \(result.directoriesRemoved) dir(s), reclaimed \(result.bytesReclaimed) B, skipped \(result.skippedCount)")
+                self.statusBanner = result.summaryText(volumeName: drive.volumeName)
+                self.mergeManagedMountsIntoDriveList()
+                self.busyDriveID = nil
+                self.drainPendingAutoMountQueue()
+            }
+        }
+    }
+
+    func copyPathToClipboard(_ path: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(path, forType: .string)
+        statusBanner = "Copied path to clipboard: \(path)"
+    }
+
+    func copyDriveSafetyReportToClipboard(for drive: DetectedDrive) {
+        let report = effectiveSafetyReport(for: drive)
+        let mountPath = effectiveMountPoint(for: drive) ?? "unmounted"
+        let managed = activeReadWriteMount(for: drive) != nil
+        var lines: [String] = [
+            "# UnboundFS Volume Report — \(drive.volumeName)",
+            "- Device: `/dev/\(drive.id)` (whole disk: `/dev/\(drive.wholeDiskBSDName)`)",
+            "- Mode: \(managed ? "Read/Write (OpenMacFUSE + ntfs-3g)" : (drive.isMounted ? "Read-Only (macOS)" : "Unmounted"))",
+            "- Mount Path: `\(mountPath)`"
+        ]
+        if let total = drive.totalBytes {
+            let availText = drive.availableBytes.map(DriveDiagnosticsPresenter.formatByteCount) ?? "unknown"
+            lines.append("- Capacity: \(availText) available / \(DriveDiagnosticsPresenter.formatByteCount(total)) total")
+        }
+        if let report {
+            lines.append("- Safety Verdict: `\(report.verdict.rawValue)`")
+            if let meta = report.metadata {
+                lines.append("- NTFS Version: `\(meta.ntfsVersion ?? "unknown")` · Cluster: `\(meta.clusterSize) B` · Sector: `\(meta.bytesPerSector) B` · MFT Record: `\(meta.mftRecordSize) B`")
+                if let serial = meta.volumeSerialHex {
+                    lines.append("- Volume Serial: `\(serial)`")
+                }
+                if let flags = meta.volumeFlags {
+                    lines.append("- $Volume Flags: `\(String(format: "0x%04X", flags))`")
+                }
+                lines.append("- $LogFile Journal: `\(meta.journalState.rawValue)`")
+                lines.append("- Hibernation (`hiberfil.sys`): `\(meta.hibernationState.rawValue)`")
+            }
+            if !report.reasons.isEmpty {
+                lines.append("- Findings:")
+                for reason in report.reasons {
+                    lines.append("  - `\(reason.code.rawValue)`: \(reason.summary)")
+                }
+            }
+        } else {
+            lines.append("- Safety Verdict: `not yet inspected`")
+        }
+
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(lines.joined(separator: "\n") + "\n", forType: .string)
+        statusBanner = "Copied safety report for \(drive.volumeName) to clipboard."
+    }
+
+    // MARK: - Multi-Drive Bulk Actions
+
+    func disableAllReadWriteMounts() {
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
+        guard !managedReadWriteMounts.isEmpty, let coordinator else { return }
+
+        let mounts = managedReadWriteMounts.values.sorted { $0.bsdName < $1.bsdName }
+        let drivesSnapshot = drives
+        isPerformingBulkAction = true
+        blockingProcessesAlert = nil
+        errorBanner = nil
+        statusBanner = "Switching \(mounts.count) active Read/Write drive\(mounts.count == 1 ? "" : "s") back to Read-Only…"
+        log("bulk", "Disable All R/W requested for \(mounts.count) mount(s)")
+
+        Task.detached(priority: .userInitiated) {
+            var succeededBSDs: [String] = []
+            var firstFailure: (mount: ManagedReadWriteMount, error: Error, blockers: [BlockingVolumeProcess])?
+
+            for mount in mounts {
+                do {
+                    try coordinator.switchToReadOnly(bsdName: mount.bsdName, mountPoint: mount.mountPoint)
+                    succeededBSDs.append(mount.bsdName)
+                } catch {
+                    let blockers = Self.isBusyUnmountError(error)
+                        ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: mount.mountPoint)
+                        : []
+                    if firstFailure == nil {
+                        firstFailure = (mount, error, blockers)
+                    }
+                }
+            }
+
+            await MainActor.run {
+                for bsd in succeededBSDs {
+                    self.managedReadWriteMounts.removeValue(forKey: bsd)
+                }
+                self.isPerformingBulkAction = false
+                if let failure = firstFailure {
+                    self.log("bulk", "Disable All R/W completed \(succeededBSDs.count)/\(mounts.count); failed on /dev/\(failure.mount.bsdName): \(failure.error)")
+                    if !failure.blockers.isEmpty,
+                       let drive = drivesSnapshot.first(where: { $0.id == failure.mount.bsdName }) {
+                        self.blockingProcessesAlert = VolumeBlockerAlert(
+                            drive: drive,
+                            mountPoint: failure.mount.mountPoint,
+                            action: .disableReadWrite,
+                            processes: failure.blockers
+                        )
+                        self.errorBanner = nil
+                    } else {
+                        self.errorBanner = "Switched \(succeededBSDs.count) of \(mounts.count) drive(s) to Read-Only; failed on \(failure.mount.mountPoint): \(failure.error)"
+                    }
+                    self.statusBanner = nil
+                } else {
+                    self.log("bulk", "Disabled R/W on all \(succeededBSDs.count) active mount(s)")
+                    self.statusBanner = "Switched all \(succeededBSDs.count) active drive\(succeededBSDs.count == 1 ? "" : "s") back to Read-Only."
+                }
+                self.refresh(updateBanner: false)
+                self.drainPendingAutoMountQueue()
+            }
+        }
+    }
+
+    func ejectAllDrives() {
+        guard busyDriveID == nil, !isPerformingBulkAction else { return }
+        guard !drives.isEmpty else { return }
+
+        let drivesSnapshot = drives
+        let managedSnapshot = managedReadWriteMounts
+        let shouldCleanJunk = cleanMacOSJunkOnEject
+        isPerformingBulkAction = true
+        blockingProcessesAlert = nil
+        errorBanner = nil
+        statusBanner = "Safely ejecting all \(drivesSnapshot.count) external NTFS volume(s)…"
+        log("bulk", "Eject All requested across \(drivesSnapshot.count) volume(s)")
+
+        // Group partitions by physical whole-disk identifier so multi-partition SSDs are ejected once cleanly.
+        var orderedWholeDisks: [String] = []
+        var drivesByDisk: [String: [DetectedDrive]] = [:]
+        for drive in drivesSnapshot {
+            if drivesByDisk[drive.wholeDiskBSDName] == nil {
+                orderedWholeDisks.append(drive.wholeDiskBSDName)
+                drivesByDisk[drive.wholeDiskBSDName] = [drive]
+            } else {
+                drivesByDisk[drive.wholeDiskBSDName]?.append(drive)
+            }
+        }
+
+        Task {
+            var ejectedDiskCount = 0
+            var failureMessage: String?
+            var blockerAlert: VolumeBlockerAlert?
+
+            for wholeDisk in orderedWholeDisks {
+                guard let diskDrives = drivesByDisk[wholeDisk], let leadDrive = diskDrives.first else { continue }
+                let diskManagedMounts = managedSnapshot.values
+                    .filter { DiskArbitrationDescriptionParser.wholeDiskName(from: $0.bsdName) == wholeDisk }
+                    .sorted { $0.bsdName < $1.bsdName }
+
+                if !diskManagedMounts.isEmpty, let coordinator {
+                    let result: (success: Bool, error: Error?, failedMount: String, blockers: [BlockingVolumeProcess]) =
+                        await Task.detached(priority: .userInitiated) {
+                            var activeMount = diskManagedMounts[0].mountPoint
+                            do {
+                                if shouldCleanJunk {
+                                    for mount in diskManagedMounts {
+                                        _ = MacOSMetadataCleaner.clean(volumeMountPoint: mount.mountPoint)
+                                    }
+                                }
+                                for sibling in diskManagedMounts.dropFirst() {
+                                    activeMount = sibling.mountPoint
+                                    try coordinator.switchToReadOnly(bsdName: sibling.bsdName, mountPoint: sibling.mountPoint)
+                                }
+                                activeMount = diskManagedMounts[0].mountPoint
+                                try coordinator.safeEjectManagedMount(
+                                    wholeDiskBSDName: wholeDisk,
+                                    mountPoint: diskManagedMounts[0].mountPoint
+                                )
+                                return (true, nil, activeMount, [])
+                            } catch {
+                                let blockers = Self.isBusyUnmountError(error)
+                                    ? VolumeProcessInspector.inspectBlockingProcesses(mountPoint: activeMount)
+                                    : []
+                                return (false, error, activeMount, blockers)
+                            }
+                        }.value
+
+                    if result.success {
+                        for mount in diskManagedMounts {
+                            self.managedReadWriteMounts.removeValue(forKey: mount.bsdName)
+                            self.inspectedReportsByBSD.removeValue(forKey: mount.bsdName)
+                        }
+                        ejectedDiskCount += 1
+                    } else if failureMessage == nil && blockerAlert == nil {
+                        if !result.blockers.isEmpty {
+                            blockerAlert = VolumeBlockerAlert(
+                                drive: leadDrive,
+                                mountPoint: result.failedMount,
+                                action: .eject,
+                                processes: result.blockers
+                            )
+                        } else if let err = result.error {
+                            failureMessage = "Could not eject \(leadDrive.volumeName): \(err)"
+                        }
+                    }
+                } else {
+                    do {
+                        try await monitor.safeEject(drive: leadDrive)
+                        for d in diskDrives {
+                            self.inspectedReportsByBSD.removeValue(forKey: d.id)
+                        }
+                        ejectedDiskCount += 1
+                    } catch {
+                        if failureMessage == nil && blockerAlert == nil {
+                            if let mp = leadDrive.mountPoint, Self.isBusyUnmountError(error) {
+                                let blockers = await Task.detached(priority: .userInitiated) {
+                                    VolumeProcessInspector.inspectBlockingProcesses(mountPoint: mp)
+                                }.value
+                                if !blockers.isEmpty {
+                                    blockerAlert = VolumeBlockerAlert(
+                                        drive: leadDrive,
+                                        mountPoint: mp,
+                                        action: .eject,
+                                        processes: blockers
+                                    )
+                                } else {
+                                    failureMessage = "Could not eject \(leadDrive.volumeName): \(error)"
+                                }
+                            } else {
+                                failureMessage = "Could not eject \(leadDrive.volumeName): \(error)"
+                            }
+                        }
+                    }
+                }
+            }
+
+            self.isPerformingBulkAction = false
+            if let blockerAlert {
+                self.blockingProcessesAlert = blockerAlert
+                self.errorBanner = nil
+                self.statusBanner = nil
+            } else if let failureMessage {
+                self.errorBanner = failureMessage
+                self.statusBanner = nil
+            } else {
+                self.log("bulk", "Safely ejected all \(ejectedDiskCount) physical disk(s)")
+                self.statusBanner = "Safely ejected all \(ejectedDiskCount) external NTFS disk\(ejectedDiskCount == 1 ? "" : "s"). You can unplug them."
+            }
+            self.refresh(updateBanner: false)
+            self.drainPendingAutoMountQueue()
         }
     }
 
@@ -990,11 +1508,26 @@ final class UnboundFSAppViewModel: ObservableObject {
         }
     }
 
-    func copyDiagnosticsReportToClipboard() {
+    private func buildSanitizedDiagnosticsReport() -> String {
         let activeMap = managedReadWriteMounts.mapValues(\.mountPoint)
         let openMacFUSELogTail = Self.readLogTail(at: "/tmp/unboundfs-openmacfuse.log", maxLines: 60)
         let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-        let report = DiagnosticsReportBuilder.buildReport(
+        let passwordlessLabel: String = {
+            switch passwordlessStatus {
+            case .installedAndCurrent: return "installed_and_current"
+            case .outdated: return "outdated"
+            case .notInstalled: return "not_installed"
+            }
+        }()
+        let signingLabel: String = {
+            switch persistentSigningStatus {
+            case .active(let sha1): return "active (\(sha1.prefix(12))…)"
+            case .identityExistsNeedsResign: return "identity_exists_needs_resign"
+            case .adHoc: return "ad_hoc"
+            }
+        }()
+
+        return DiagnosticsReportBuilder.buildReport(
             appVersion: InAppUpdater.currentAppVersionString,
             osVersion: osVersion,
             architecture: InAppUpdater.currentArchitecture,
@@ -1002,13 +1535,52 @@ final class UnboundFSAppViewModel: ObservableObject {
             drives: drives,
             activeReadWriteMounts: activeMap,
             entries: logger.snapshot(),
-            openMacFUSELogTail: openMacFUSELogTail
+            openMacFUSELogTail: openMacFUSELogTail,
+            fullDiskAccessGranted: hasFullDiskAccess,
+            passwordlessModeSummary: passwordlessLabel,
+            persistentSigningSummary: signingLabel,
+            appearanceMode: appearanceMode.rawValue
         )
+    }
 
+    func copyDiagnosticsReportToClipboard() {
+        let report = buildSanitizedDiagnosticsReport()
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(report, forType: .string)
         statusBanner = "Copied diagnostics report to clipboard."
         log("diagnostics", "Copied sanitized diagnostics report to clipboard")
+    }
+
+    func saveDiagnosticsReportToFile() {
+        let report = buildSanitizedDiagnosticsReport()
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd-HHmmss"
+        let stamp = formatter.string(from: Date())
+
+        let panel = NSSavePanel()
+        panel.title = "Save UnboundFS Diagnostics Report"
+        panel.message = "Choose where to save the sanitized Markdown diagnostics bundle (contains no passwords or secrets)."
+        panel.nameFieldStringValue = "UnboundFS-Diagnostics-\(stamp).md"
+        panel.canCreateDirectories = true
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try report.write(to: url, atomically: true, encoding: .utf8)
+            statusBanner = "Saved diagnostics report to \(url.lastPathComponent)."
+            log("diagnostics", "Exported sanitized diagnostics report to \(url.path)")
+        } catch {
+            errorBanner = "Could not save diagnostics report: \(error.localizedDescription)"
+            log("diagnostics", "Failed exporting diagnostics report: \(error)")
+        }
+    }
+
+    func clearDiagnosticsLog() {
+        logger.clear()
+        diagnosticEventCount = 0
+        recentDiagnosticEntries = []
+        statusBanner = "Cleared in-memory diagnostics log."
     }
 
     // MARK: - Graceful Quit Safety Guard
@@ -1181,6 +1753,12 @@ final class UnboundFSAppViewModel: ObservableObject {
         if !inspectedReportsByBSD.isEmpty {
             inspectedReportsByBSD = inspectedReportsByBSD.filter { activeDriveIDs.contains($0.key) }
         }
+        if !pendingAutoMountQueue.isEmpty {
+            pendingAutoMountQueue = pendingAutoMountQueue.filter { activeDriveIDs.contains($0.id) }
+        }
+        if let blocker = blockingProcessesAlert, !activeDriveIDs.contains(blocker.drive.id) {
+            blockingProcessesAlert = nil
+        }
 
         if let activePromptID = plugInPromptController.activeDriveID,
            !activeDriveIDs.contains(activePromptID) {
@@ -1192,7 +1770,7 @@ final class UnboundFSAppViewModel: ObservableObject {
             return !isPlaceholder
         }
 
-        let newlyConnected = promptTracker.process(
+        let newlyConnectedList = promptTracker.processNewDrives(
             drives: readyForPromptDrives,
             activeManagedBSDs: Set(managedReadWriteMounts.keys)
         )
@@ -1204,10 +1782,11 @@ final class UnboundFSAppViewModel: ObservableObject {
             return
         }
 
-        if let drive = newlyConnected,
-           isPrivilegedHelperAvailable,
-           busyDriveID == nil {
-            if let existing = ActiveOpenMacFUSEMountDetector.detectLiveMounts().first(where: { $0.bsdName == drive.id }) {
+        guard !newlyConnectedList.isEmpty, isPrivilegedHelperAvailable else { return }
+
+        let liveMounts = ActiveOpenMacFUSEMountDetector.detectLiveMounts()
+        for drive in newlyConnectedList {
+            if let existing = liveMounts.first(where: { $0.bsdName == drive.id }) {
                 managedReadWriteMounts[drive.id] = ManagedReadWriteMount(
                     bsdName: drive.id,
                     mountPoint: existing.mountPoint,
@@ -1216,7 +1795,32 @@ final class UnboundFSAppViewModel: ObservableObject {
                 promptTracker.markPrompted(drive.id)
                 mergeManagedMountsIntoDriveList()
                 log("auto-mount", "Adopted already-active OpenMacFUSE mount for /dev/\(drive.id) at \(existing.mountPoint) instead of prompting")
-                return
+                continue
+            }
+
+            if !pendingAutoMountQueue.contains(where: { $0.id == drive.id }) {
+                pendingAutoMountQueue.append(drive)
+            }
+        }
+
+        drainPendingAutoMountQueue()
+    }
+
+    private func drainPendingAutoMountQueue() {
+        guard busyDriveID == nil,
+              !isPerformingBulkAction,
+              isPrivilegedHelperAvailable,
+              !pendingAutoMountQueue.isEmpty else {
+            return
+        }
+
+        while !pendingAutoMountQueue.isEmpty {
+            let candidate = pendingAutoMountQueue.removeFirst()
+            guard let drive = drives.first(where: { $0.id == candidate.id }) else {
+                continue
+            }
+            guard managedReadWriteMounts[drive.id] == nil else {
+                continue
             }
 
             if let rememberedRule = autoMountStore.rule(for: drive),
@@ -1233,9 +1837,11 @@ final class UnboundFSAppViewModel: ObservableObject {
                     rememberForAutoMount: true,
                     initialSettleDelayMs: 450
                 )
+                return
             } else if promptOnDriveConnect {
                 log("ui", "New external NTFS drive connected (/dev/\(drive.id), \(drive.volumeName)) — showing plug-in R/W prompt")
                 plugInPromptController.show(drive: drive, viewModel: self, isAutoMounting: false)
+                return
             }
         }
     }
@@ -1289,7 +1895,9 @@ final class UnboundFSAppViewModel: ObservableObject {
 
     private func log(_ category: String, _ message: String) {
         logger.record(category: category, message: message)
-        diagnosticEventCount = logger.snapshot().count
+        let snapshot = logger.snapshot()
+        diagnosticEventCount = snapshot.count
+        recentDiagnosticEntries = Array(snapshot.suffix(120).reversed())
     }
 
     private static func readLogTail(at path: String, maxLines: Int) -> String? {

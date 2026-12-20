@@ -201,10 +201,12 @@ public struct PhysicalMountCoordinator: Sendable {
                 || v == 0x5F // _
                 || v == 0x2E // .
         }
-        let cleaned = String(String.UnicodeScalarView(allowed))
+        let rawCleaned = String(String.UnicodeScalarView(allowed))
+            .split(whereSeparator: { $0 == " " })
+            .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .prefix(64)
-        let result = String(cleaned)
+        let result = String(rawCleaned)
         if result.isEmpty || result == "." || result == ".." {
             return "UnboundFS_Volume"
         }

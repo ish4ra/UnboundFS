@@ -11,6 +11,7 @@ import UnboundFSDriveMonitor
 struct SettingsAndDiagnosticsView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
     let onClose: () -> Void
+    @State private var showLiveLogViewer: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -496,34 +497,90 @@ struct SettingsAndDiagnosticsView: View {
             }
             .toggleStyle(ShearEmberToggleStyle())
 
+            Toggle(isOn: Binding(
+                get: { viewModel.cleanMacOSJunkOnEject },
+                set: { viewModel.setCleanMacOSJunkOnEject($0) }
+            )) {
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text("Clean .DS_Store & ._* junk before ejecting")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ShearTheme.silver)
+                    Text("Removes verified macOS AppleDouble clutter so Windows & Smart TVs stay clean.")
+                        .font(.system(size: 9.8))
+                        .foregroundStyle(ShearTheme.steel)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(ShearEmberToggleStyle())
+
             if viewModel.autoMountStore.count > 0 {
                 Divider()
                     .overlay(ShearTheme.cardStroke)
 
-                HStack(spacing: 8) {
-                    Text("Remembered Auto-R/W Drives (\(viewModel.autoMountStore.count))")
-                        .font(.system(size: 10.8))
-                        .foregroundStyle(ShearTheme.silver)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 6)
-                    Button {
-                        viewModel.clearAllRememberedAutoMountDrives()
-                    } label: {
-                        Text("Clear")
-                            .font(.system(size: 10.5, weight: .medium))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(ShearTheme.graphite)
-                            .foregroundStyle(ShearTheme.paper)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            .contentShape(Rectangle())
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("Remembered Auto-R/W Drives (\(viewModel.autoMountStore.count))")
+                            .font(.system(size: 10.8, weight: .medium))
+                            .foregroundStyle(ShearTheme.silver)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 6)
+                        Button {
+                            viewModel.clearAllRememberedAutoMountDrives()
+                        } label: {
+                            Text("Clear All")
+                                .font(.system(size: 10.2, weight: .medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3.5)
+                                .background(ShearTheme.graphite)
+                                .foregroundStyle(ShearTheme.paper)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .fixedSize()
                     }
-                    .buttonStyle(.plain)
-                    .fixedSize()
+
+                    ForEach(viewModel.autoMountStore.allRulesSorted, id: \.identityKey) { rule in
+                        HStack(spacing: 6) {
+                            Image(systemName: "externaldrive.fill")
+                                .font(.system(size: 10))
+                                .foregroundStyle(ShearTheme.ember)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(rule.volumeName)
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .foregroundStyle(ShearTheme.paper)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                if let total = rule.totalBytes, total > 0 {
+                                    Text(DriveDiagnosticsPresenter.formatByteCount(total))
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(ShearTheme.steel)
+                                }
+                            }
+                            Spacer(minLength: 6)
+                            Button {
+                                viewModel.forgetRememberedAutoMountDrive(identityKey: rule.identityKey)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(ShearTheme.steel)
+                                    .frame(width: 20, height: 20)
+                                    .background(ShearTheme.graphite)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .help("Stop automatically enabling Read/Write for \(rule.volumeName)")
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 4.5)
+                        .background(ShearTheme.ink.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
                 }
             }
 
@@ -885,7 +942,7 @@ struct SettingsAndDiagnosticsView: View {
     // MARK: - Diagnostics & Bug Report Card
 
     private var diagnosticsCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 6) {
                     Image(systemName: "doc.text.magnifyingglass")
@@ -911,29 +968,134 @@ struct SettingsAndDiagnosticsView: View {
                     .clipShape(Capsule())
             }
 
-            Text("Copies macOS version, detected drive states, recent app events, and OpenMacFUSE log tail (no passwords or secrets) for troubleshooting.")
+            Text("Exports macOS version, readiness state, detected drives, recent app events, and OpenMacFUSE log tail (zero passwords or secrets).")
                 .font(.system(size: 10.5))
                 .foregroundStyle(ShearTheme.steel)
                 .fixedSize(horizontal: false, vertical: true)
 
+            HStack(spacing: 6) {
+                Button {
+                    viewModel.copyDiagnosticsReportToClipboard()
+                } label: {
+                    Label("Copy Log", systemImage: "doc.on.doc")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.saveDiagnosticsReportToFile()
+                } label: {
+                    Label("Save .md…", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.clearDiagnosticsLog()
+                } label: {
+                    Text("Clear")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.steel)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(viewModel.diagnosticEventCount == 0)
+                .fixedSize()
+            }
+
+            Divider()
+                .overlay(ShearTheme.cardStroke)
+
             Button {
-                viewModel.copyDiagnosticsReportToClipboard()
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    showLiveLogViewer.toggle()
+                }
             } label: {
-                Label("Copy Diagnostics Log", systemImage: "doc.on.doc")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(ShearTheme.graphite)
-                    .foregroundStyle(ShearTheme.paper)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .stroke(ShearTheme.controlStroke, lineWidth: 1)
-                    )
-                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .contentShape(Rectangle())
+                HStack(spacing: 6) {
+                    Image(systemName: "terminal")
+                        .font(.system(size: 10.2, weight: .semibold))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text(showLiveLogViewer ? "Hide Live Event Log" : "Show Live Event Log")
+                        .font(.system(size: 10.6, weight: .medium))
+                        .foregroundStyle(ShearTheme.silver)
+                    Spacer()
+                    Image(systemName: showLiveLogViewer ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+
+            if showLiveLogViewer {
+                if viewModel.recentDiagnosticEntries.isEmpty {
+                    Text("No diagnostic events recorded yet.")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(ShearTheme.steel)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ShearTheme.ink.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                } else {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(viewModel.recentDiagnosticEntries.enumerated()), id: \.offset) { _, entry in
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text("[\(Self.shortTime(from: entry.timestampISO8601))] [\(entry.category)]")
+                                        .font(.system(size: 9.2, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(ShearTheme.reversedEmber)
+                                    Text(entry.message)
+                                        .font(.system(size: 9.4, design: .monospaced))
+                                        .foregroundStyle(ShearTheme.silver)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                .padding(.vertical, 2)
+                            }
+                        }
+                        .padding(7)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(height: 135)
+                    .background(ShearTheme.ink.opacity(0.55))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(ShearTheme.cardStroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -943,6 +1105,14 @@ struct SettingsAndDiagnosticsView: View {
                 .stroke(ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    private static func shortTime(from iso8601: String) -> String {
+        if let tIdx = iso8601.firstIndex(of: "T") {
+            let afterT = iso8601.index(after: tIdx)
+            return String(iso8601[afterT...].prefix(8))
+        }
+        return String(iso8601.prefix(19))
     }
 
     private func updateProgressCard(

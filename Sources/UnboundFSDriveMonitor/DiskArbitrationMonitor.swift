@@ -114,9 +114,13 @@ public final class DiskArbitrationMonitor: DriveMonitoring, @unchecked Sendable 
         }
 
         stateLock.lock()
-        // Merge with any unmounted external NTFS partitions observed by live callbacks.
+        // Merge with any unmounted external NTFS partitions observed by live callbacks whose
+        // underlying /dev/<bsd> device node is still physically attached.
+        let fm = FileManager.default
         for (bsd, existing) in drivesByBSD where discovered[bsd] == nil && !existing.isMounted {
-            discovered[bsd] = existing
+            if fm.fileExists(atPath: "/dev/\(bsd)") {
+                discovered[bsd] = existing
+            }
         }
         drivesByBSD = discovered
         let snapshot = sortedDrivesLocked()

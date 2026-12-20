@@ -267,4 +267,131 @@ final class DriveMonitorTests: XCTestCase {
         XCTAssertEqual(decoded.count, 0)
         XCTAssertFalse(decoded.isRemembered(firstPlug))
     }
+
+    func testNewDrivePromptTrackerReturnsAllSimultaneousHubDrives() {
+        var tracker = NewDrivePromptTracker()
+        let initial = DetectedDrive(
+            id: "disk4s1",
+            wholeDiskBSDName: "disk4",
+            volumeName: "Existing",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/Existing"
+        )
+        let hubA = DetectedDrive(
+            id: "disk6s1",
+            wholeDiskBSDName: "disk6",
+            volumeName: "SSD_PartA",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/SSD_PartA"
+        )
+        let hubB = DetectedDrive(
+            id: "disk6s2",
+            wholeDiskBSDName: "disk6",
+            volumeName: "SSD_PartB",
+            filesystemKindName: "ntfs",
+            mountPoint: "/Volumes/SSD_PartB"
+        )
+
+        XCTAssertTrue(tracker.processNewDrives(drives: [initial], activeManagedBSDs: []).isEmpty)
+
+        // Plugging in a multi-partition NTFS SSD (or USB hub with 2 drives) returns BOTH drives.
+        let added = tracker.processNewDrives(drives: [initial, hubA, hubB], activeManagedBSDs: [])
+        XCTAssertEqual(added, [hubA, hubB])
+
+        // Re-running with same state returns empty.
+        XCTAssertTrue(tracker.processNewDrives(drives: [initial, hubA, hubB], activeManagedBSDs: []).isEmpty)
+    }
+
+    func testMacOSMetadataCleanerVerifiesAppleDoubleMagicAndPreservesUserFilesAndSymlinks() throws {
+        let fm = FileManager.default
+        let rootDir = fm.temporaryDirectory.appendingPathComponent("unboundfs-cleaner-test-\(UUID().uuidString)", isDirectory: true)
+        let outsideDir = fm.temporaryDirectory.appendingPathComponent("unboundfs-cleaner-outside-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: rootDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        defer {
+            try? fm.removeItem(at: rootDir)
+            try? fm.removeItem(at: outsideDir)
+        }
+
+        // 1. Root junk directories (.Trashes, .fseventsd)
+        let trashesDir = rootDir.appendingPathComponent(".Trashes", isDirectory: true)
+        try fm.createDirectory(at: trashesDir, withIntermediateDirectories: true)
+        try Data(repeating: 0x41, count: 120).write(to: trashesDir.appendingPathComponent("deleted.bin"))
+
+        // 2. .DS_Store in root & subfolder
+        let rootDS = rootDir.appendingPathComponent(".DS_Store")
+        try Data(repeating: 0x42, count: 64).write(to: rootDS)
+
+        let subDir = rootDir.appendingPathComponent("Documents", isDirectory: true)
+        try fm.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let subDS = subDir.appendingPathComponent(".DS_Store")
+        try Data(repeating: 0x43, count: 48).write(to: subDS)
+
+        // 3. Valid AppleDouble sidecar (00 05 16 07)
+        let validAppleDouble = subDir.appendingPathComponent("._photo.jpg")
+        try Data([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00, 0xAA, 0xBB]).write(to: validAppleDouble)
+
+        // 4. User file whose name starts with "._" but is NOT AppleDouble — MUST BE PRESERVED!
+        let userDotUnderscore = subDir.appendingPathComponent("._custom_config.txt")
+        try Data("user-data-keep-me".utf8).write(to: userDotUnderscore)
+
+        // 5. Regular user file — MUST BE PRESERVED!
+        let normalFile = subDir.appendingPathComponent("notes.txt")
+        try Data("hello world".utf8).write(to: normalFile)
+
+        // 6. Symlink pointing outside to a directory containing .DS_Store — MUST NOT BE TRAVERSED!
+        let outsideDS = outsideDir.appendingPathComponent(".DS_Store")
+        try Data(repeating: 0x55, count: 32).write(to: outsideDS)
+        let symlinkURL = rootDir.appendingPathComponent("external_link")
+        try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: outsideDir)
+
+        // Safety gate: production clean() refuses paths outside /Volumes/<name>.
+        XCTAssertFalse(MacOSMetadataCleaner.isAllowedVolumeMountPoint(rootDir.path))
+        XCTAssertTrue(MacOSMetadataCleaner.isAllowedVolumeMountPoint("/Volumes/ESD-ISO"))
+        XCTAssertFalse(MacOSMetadataCleaner.isAllowedVolumeMountPoint("/Volumes/ESD-ISO/sub"))
+        XCTAssertFalse(MacOSMetadataCleaner.isAllowedVolumeMountPoint("/Volumes/.."))
+
+        let blockedResult = MacOSMetadataCleaner.clean(volumeMountPoint: rootDir.path)
+        XCTAssertEqual(blockedResult.totalItemsRemoved, 0)
+        XCTAssertTrue(fm.fileExists(atPath: rootDS.path))
+
+        // Allowed test-directory clean removes verified junk only.
+        let result = MacOSMetadataCleaner.clean(volumeMountPoint: rootDir.path, allowAnyDirectoryForTesting: true)
+        XCTAssertEqual(result.filesRemoved, 3)       // root .DS_Store, sub .DS_Store, valid ._photo.jpg
+        XCTAssertEqual(result.directoriesRemoved, 1) // .Trashes
+        XCTAssertEqual(result.bytesReclaimed, 120 + 64 + 48 + 10)
+        XCTAssertEqual(result.skippedCount, 0)
+
+        XCTAssertFalse(fm.fileExists(atPath: trashesDir.path))
+        XCTAssertFalse(fm.fileExists(atPath: rootDS.path))
+        XCTAssertFalse(fm.fileExists(atPath: subDS.path))
+        XCTAssertFalse(fm.fileExists(atPath: validAppleDouble.path))
+
+        // Preserved invariants
+        XCTAssertTrue(fm.fileExists(atPath: userDotUnderscore.path))
+        XCTAssertTrue(fm.fileExists(atPath: normalFile.path))
+        XCTAssertTrue(fm.fileExists(atPath: outsideDS.path))
+    }
+
+    func testDiagnosticsReportBuilderIncludesReadinessMetadata() {
+        let report = DiagnosticsReportBuilder.buildReport(
+            appVersion: "0.3.0-beta.1",
+            osVersion: "macOS 15.6",
+            architecture: "arm64",
+            updateChannel: .beta,
+            drives: [],
+            activeReadWriteMounts: [:],
+            entries: [DiagnosticsEntry(timestampISO8601: "2026-12-20T00:00:00Z", category: "app", message: "Booted")],
+            openMacFUSELogTail: nil,
+            fullDiskAccessGranted: true,
+            passwordlessModeSummary: "installed_and_current",
+            persistentSigningSummary: "active (abcdef123456…)",
+            appearanceMode: "dark"
+        )
+
+        XCTAssertTrue(report.contains("Full Disk Access: `granted`"))
+        XCTAssertTrue(report.contains("Passwordless Helper: `installed_and_current`"))
+        XCTAssertTrue(report.contains("Persistent App Identity: `active (abcdef123456…)`"))
+        XCTAssertTrue(report.contains("Theme: `dark`"))
+    }
 }

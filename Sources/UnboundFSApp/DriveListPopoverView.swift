@@ -15,6 +15,7 @@ private enum PopoverTab {
 struct DriveListPopoverView: View {
     @ObservedObject var viewModel: UnboundFSAppViewModel
     @State private var activeTab: PopoverTab = .drives
+    @State private var expandedDriveDetailsIDs: Set<String> = []
 
     private var hasActiveDrivesTabBanners: Bool {
         let hasSetupBanner =
@@ -35,7 +36,8 @@ struct DriveListPopoverView: View {
         let hasConfirmation =
             viewModel.pendingQuitConfirmation ||
             viewModel.pendingReadWriteConfirmationDrive != nil ||
-            viewModel.pendingJournalRecoveryDrive != nil
+            viewModel.pendingJournalRecoveryDrive != nil ||
+            viewModel.blockingProcessesAlert != nil
         return hasSetupBanner || hasMessageBanner || hasUpdateBanner || hasConfirmation
     }
 
@@ -45,8 +47,9 @@ struct DriveListPopoverView: View {
             return 470
         case .drives:
             let hasImageReport = (viewModel.inspectedImageReport != nil)
-            if viewModel.drives.count >= 2 || (hasActiveDrivesTabBanners && !viewModel.drives.isEmpty) || hasImageReport {
-                return 440
+            let hasExpandedDetails = !expandedDriveDetailsIDs.isEmpty
+            if viewModel.drives.count >= 2 || (hasActiveDrivesTabBanners && !viewModel.drives.isEmpty) || hasImageReport || hasExpandedDetails {
+                return 450
             }
             if !viewModel.drives.isEmpty || hasActiveDrivesTabBanners {
                 return 340
@@ -62,35 +65,80 @@ struct DriveListPopoverView: View {
             Divider()
                 .overlay(ShearTheme.cardStroke)
 
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(alignment: .leading, spacing: 10) {
-                    switch activeTab {
-                    case .guide:
-                        SetupGuideView {
-                            activeTab = .drives
-                        }
-                    case .settings:
-                        SettingsAndDiagnosticsView(viewModel: viewModel) {
-                            activeTab = .drives
-                        }
-                    case .drives:
-                        drivesTabBanners
+            ScrollViewReader { scrollProxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("popover-top")
 
-                        if viewModel.drives.isEmpty {
-                            emptyDrivesCard
-                        } else {
-                            ForEach(viewModel.drives) { drive in
-                                driveCard(drive)
+                        switch activeTab {
+                        case .guide:
+                            SetupGuideView {
+                                activeTab = .drives
                             }
-                        }
+                        case .settings:
+                            SettingsAndDiagnosticsView(viewModel: viewModel) {
+                                activeTab = .drives
+                            }
+                        case .drives:
+                            drivesTabBanners
 
-                        disposableInspectorSection
+                            if viewModel.drives.isEmpty {
+                                emptyDrivesCard
+                            } else {
+                                if viewModel.drives.count >= 2 || viewModel.managedReadWriteMounts.count >= 2 {
+                                    bulkActionsBar
+                                }
+
+                                ForEach(viewModel.drives) { drive in
+                                    driveCard(drive)
+                                }
+                            }
+
+                            disposableInspectorSection
+                        }
+                    }
+                    .padding(.trailing, 2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(height: scrollAreaHeight)
+                .onChange(of: viewModel.pendingQuitConfirmation) { _, isPending in
+                    if isPending {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scrollProxy.scrollTo("popover-top", anchor: .top)
+                        }
                     }
                 }
-                .padding(.trailing, 2)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .onChange(of: viewModel.pendingReadWriteConfirmationDrive?.id) { _, newID in
+                    if newID != nil {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scrollProxy.scrollTo("popover-top", anchor: .top)
+                        }
+                    }
+                }
+                .onChange(of: viewModel.pendingJournalRecoveryDrive?.id) { _, newID in
+                    if newID != nil {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scrollProxy.scrollTo("popover-top", anchor: .top)
+                        }
+                    }
+                }
+                .onChange(of: viewModel.blockingProcessesAlert) { _, newAlert in
+                    if newAlert != nil {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scrollProxy.scrollTo("popover-top", anchor: .top)
+                        }
+                    }
+                }
+                .onChange(of: viewModel.errorBanner) { _, newError in
+                    if newError != nil {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            scrollProxy.scrollTo("popover-top", anchor: .top)
+                        }
+                    }
+                }
             }
-            .frame(height: scrollAreaHeight)
 
             Divider()
                 .overlay(ShearTheme.cardStroke)
@@ -106,6 +154,7 @@ struct DriveListPopoverView: View {
             viewModel.refreshFullDiskAccessStatus()
             viewModel.refreshPasswordlessStatus()
             viewModel.refreshPersistentSigningStatus()
+            viewModel.refreshActiveMountCapacities()
         }
     }
 
@@ -142,6 +191,10 @@ struct DriveListPopoverView: View {
             inlineUpdateProgressBanner(version: version, fraction: progress.fraction, percentInt: progress.percentInt, detail: progress.message)
         } else if case .installing(let version) = viewModel.updateState {
             inlineUpdateProgressBanner(version: version, fraction: 1.0, percentInt: 100, detail: "Installing and relaunching…")
+        }
+
+        if let blockerAlert = viewModel.blockingProcessesAlert {
+            blockingProcessesCard(for: blockerAlert)
         }
 
         if viewModel.pendingQuitConfirmation {
@@ -189,6 +242,7 @@ struct DriveListPopoverView: View {
                         .frame(width: 26, height: 26)
                         .background(ShearTheme.graphite)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
 
                     if viewModel.hasAvailableUpdate && activeTab != .settings {
                         Circle()
@@ -210,6 +264,7 @@ struct DriveListPopoverView: View {
                     .frame(width: 26, height: 26)
                     .background(ShearTheme.graphite)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Setup, Gatekeeper & Safety Guide")
@@ -223,6 +278,7 @@ struct DriveListPopoverView: View {
                     .frame(width: 26, height: 26)
                     .background(ShearTheme.graphite)
                     .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Refresh external NTFS drives")
@@ -244,13 +300,16 @@ struct DriveListPopoverView: View {
                 Text("Keep Full Disk Access Across Updates")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
-                Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
                 Button {
                     viewModel.dismissPersistentSigningBannerAction()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ShearTheme.steel)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -282,12 +341,14 @@ struct DriveListPopoverView: View {
                             : (needsApply ? "Apply Identity & Relaunch" : "Lock App Identity & Relaunch (1-Time)")
                     )
                     .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
+                .padding(.vertical, 6)
                 .background(ShearTheme.ember)
                 .foregroundStyle(ShearTheme.ink)
                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(viewModel.isUpdatingPersistentSigning || !viewModel.managedReadWriteMounts.isEmpty)
@@ -310,18 +371,21 @@ struct DriveListPopoverView: View {
                 Text("Finish One-Time macOS Setup")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ShearTheme.paper)
-                Spacer()
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 6)
                 Button {
                     viewModel.dismissedSetupBanner = true
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(ShearTheme.steel)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
 
-            Text("macOS requires one-time Full Disk Access so UnboundFS can inspect external NTFS drives safely. Open Settings, toggle UnboundFS ON (or click + to add it), then Quit & Reopen.")
+            Text("macOS requires one-time Full Disk Access so UnboundFS can inspect external NTFS drives safely. Open Settings, toggle UnboundFS ON (or click + to add it), then click Relaunch.")
                 .font(.system(size: 10.7))
                 .foregroundStyle(ShearTheme.silver)
                 .fixedSize(horizontal: false, vertical: true)
@@ -330,29 +394,58 @@ struct DriveListPopoverView: View {
                 Button {
                     viewModel.openFullDiskAccessSettings()
                 } label: {
-                    Label("Open Full Disk Access", systemImage: "lock.open.display")
+                    Label("Open Settings", systemImage: "lock.open.display")
                         .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 6)
                         .background(ShearTheme.ember)
                         .foregroundStyle(ShearTheme.ink)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
                 Button {
                     viewModel.revealAppInFinder()
                 } label: {
-                    Text("Reveal App")
+                    Text("Reveal")
                         .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
                         .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 6)
                         .background(ShearTheme.graphite)
                         .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Show UnboundFS.app in Finder for easy drag-and-drop into Full Disk Access")
+
+                Button {
+                    viewModel.relaunchAppCleanly()
+                } label: {
+                    Text("Relaunch")
+                        .font(.system(size: 11, weight: .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!viewModel.managedReadWriteMounts.isEmpty)
+                .help("Relaunch UnboundFS so macOS applies your new Full Disk Access permission")
             }
         }
         .padding(10)
@@ -709,6 +802,205 @@ struct DriveListPopoverView: View {
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
+    // MARK: - Open-File Blocker Card
+
+    private func blockingProcessesCard(for alert: VolumeBlockerAlert) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "hand.raised.fill")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ShearTheme.ember)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Cannot \(alert.action.actionLabel) \(alert.drive.volumeName)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ShearTheme.paper)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("macOS blocked unmounting because these app(s) still have files open on the drive:")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(ShearTheme.silver)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    viewModel.dismissBlockingProcessesAlert()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(ShearTheme.steel)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(alert.processes.prefix(6)) { proc in
+                    HStack(alignment: .top, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                Text(proc.displayName)
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(ShearTheme.paper)
+                                    .lineLimit(1)
+                                Text("PID \(proc.pid) · \(proc.openFileCount) open")
+                                    .font(.system(size: 9.8, design: .monospaced))
+                                    .foregroundStyle(ShearTheme.steel)
+                                    .lineLimit(1)
+                            }
+                            if let firstPath = proc.samplePaths.first {
+                                Text(firstPath)
+                                    .font(.system(size: 9.8, design: .monospaced))
+                                    .foregroundStyle(ShearTheme.silver)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+
+                        Spacer(minLength: 6)
+
+                        if viewModel.canGracefullyTerminate(pid: proc.pid) {
+                            Button {
+                                viewModel.terminateBlockingApp(pid: proc.pid)
+                            } label: {
+                                Text("Quit App")
+                                    .font(.system(size: 10.2, weight: .medium))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(ShearTheme.graphite)
+                                    .foregroundStyle(ShearTheme.paper)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                            .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                                    )
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .fixedSize()
+                            .help("Ask \(proc.displayName) to quit cleanly (prompts to save unsaved files)")
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 7)
+                    .background(ShearTheme.surfaceElevated.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    viewModel.dismissBlockingProcessesAlert()
+                } label: {
+                    Text("Dismiss")
+                        .font(.system(size: 11.2, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    viewModel.retryBlockedAction()
+                } label: {
+                    Label("Retry \(alert.action.actionLabel)", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.2, weight: .semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(ShearTheme.ember)
+                        .foregroundStyle(ShearTheme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+        .background(ShearTheme.ember.opacity(0.14))
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .stroke(ShearTheme.ember.opacity(0.55), lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+    }
+
+    // MARK: - Multi-Drive Bulk Action Bar
+
+    private var bulkActionsBar: some View {
+        let rwCount = viewModel.managedReadWriteMounts.count
+        let isBusy = (viewModel.busyDriveID != nil || viewModel.isPerformingBulkAction)
+
+        return HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(viewModel.drives.count) NTFS Volumes")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ShearTheme.paper)
+                Text(rwCount == 0 ? "All Read-Only" : "\(rwCount) Read/Write active")
+                    .font(.system(size: 9.8))
+                    .foregroundStyle(rwCount > 0 ? ShearTheme.reversedEmber : ShearTheme.steel)
+            }
+
+            Spacer(minLength: 6)
+
+            if rwCount > 0 && viewModel.isPrivilegedHelperAvailable {
+                Button {
+                    viewModel.disableAllReadWriteMounts()
+                } label: {
+                    Label("Disable All R/W", systemImage: "lock.fill")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(ShearTheme.graphite)
+                        .foregroundStyle(ShearTheme.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+                .fixedSize()
+            }
+
+            Button {
+                viewModel.ejectAllDrives()
+            } label: {
+                Label(viewModel.isPerformingBulkAction ? "Working…" : "Eject All", systemImage: "eject.fill")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(ShearTheme.graphite)
+                    .foregroundStyle(ShearTheme.silver)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(isBusy)
+            .fixedSize()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(ShearTheme.surfaceElevated)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     // MARK: - Empty State
 
     private var emptyDrivesCard: some View {
@@ -747,8 +1039,9 @@ struct DriveListPopoverView: View {
             }
             return DriveDiagnosticsPresenter.summarize(drive: drive)
         }()
-        let isBusy = (viewModel.busyDriveID == drive.id)
+        let isBusy = (viewModel.busyDriveID == drive.id || viewModel.isPerformingBulkAction)
         let hasMountPoint = (viewModel.effectiveMountPoint(for: drive) != nil)
+        let isDetailsExpanded = expandedDriveDetailsIDs.contains(drive.id)
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 8) {
@@ -973,6 +1266,44 @@ struct DriveListPopoverView: View {
                 }
                 .toggleStyle(ShearEmberToggleStyle())
             }
+
+            Divider()
+                .overlay(ShearTheme.cardStroke)
+
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    if isDetailsExpanded {
+                        expandedDriveDetailsIDs.remove(drive.id)
+                    } else {
+                        expandedDriveDetailsIDs.insert(drive.id)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "checklist")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(ShearTheme.ember)
+                    Text("Details & Tools")
+                        .font(.system(size: 10.8, weight: .medium))
+                        .foregroundStyle(ShearTheme.silver)
+                    Spacer()
+                    Image(systemName: isDetailsExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(ShearTheme.steel)
+                }
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isDetailsExpanded {
+                driveDetailsDrawer(
+                    drive: drive,
+                    managedRW: managedRW,
+                    report: effectiveReport,
+                    isBusy: isBusy
+                )
+            }
         }
         .padding(12)
         .background(ShearTheme.surfaceElevated)
@@ -981,6 +1312,290 @@ struct DriveListPopoverView: View {
                 .stroke(managedRW != nil ? ShearTheme.ember.opacity(0.45) : ShearTheme.cardStroke, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private enum SafetyGateStatus {
+        case pass(String)
+        case warning(String)
+        case fail(String)
+        case neutral(String)
+    }
+
+    private struct SafetyGateItem: Identifiable {
+        let id: String
+        let title: String
+        let status: SafetyGateStatus
+    }
+
+    private func buildSafetyGates(for report: VolumeSafetyReport) -> [SafetyGateItem] {
+        let codes = Set(report.reasons.map(\.code))
+        let meta = report.metadata
+
+        let bitLocker: SafetyGateStatus = codes.contains(.bitLockerEncrypted)
+            ? .fail("Encrypted (-FVE-FS-)")
+            : .pass("Not encrypted")
+
+        let bootSector: SafetyGateStatus = {
+            if codes.contains(.notNTFSVolume) || codes.contains(.invalidBootSector) || codes.contains(.truncatedImage) || codes.contains(.imageUnreadable) {
+                return .fail("Invalid header")
+            }
+            return report.filesystem == .ntfs ? .pass("Valid NTFS") : .neutral("Unknown")
+        }()
+
+        let mftCheck: SafetyGateStatus = {
+            if codes.contains(.corruptedMetadata) || codes.contains(.outOfBoundsMetadata) {
+                return .fail("Corrupted / OOB")
+            }
+            return meta != nil ? .pass("Verified") : .neutral("Not read")
+        }()
+
+        let dirtyBit: SafetyGateStatus = {
+            if codes.contains(.dirtyVolume) {
+                return .fail("Dirty flag set")
+            }
+            if codes.contains(.volumeUpgradePending) {
+                return .fail("Upgrade pending")
+            }
+            if let flags = meta?.volumeFlags {
+                return .pass(String(format: "Clean (0x%04X)", flags))
+            }
+            return .neutral("Not read")
+        }()
+
+        let logFile: SafetyGateStatus = {
+            if codes.contains(.recoverableJournalV1) {
+                return .warning("Unclosed v1.1")
+            }
+            if codes.contains(.uncleanJournal) {
+                return .fail("Unclean / v2.0")
+            }
+            switch meta?.journalState {
+            case .clean: return .pass("Clean")
+            case .uninitialized: return .pass("Fresh / Empty")
+            case .unclean: return .fail("Unclean")
+            case .unreadable, .none: return .neutral("Not read")
+            }
+        }()
+
+        let fastStartup: SafetyGateStatus = {
+            if codes.contains(.windowsHibernated) {
+                return .fail("Active hiberfil.sys")
+            }
+            switch meta?.hibernationState {
+            case .notPresent: return .pass("No hiberfil.sys")
+            case .inactive: return .pass("Inactive")
+            case .active: return .fail("Active")
+            case .unreadable, .none: return .neutral("Not read")
+            }
+        }()
+
+        return [
+            SafetyGateItem(id: "boot", title: "Boot Sector", status: bootSector),
+            SafetyGateItem(id: "mft", title: "$MFT Metadata", status: mftCheck),
+            SafetyGateItem(id: "dirty", title: "$Volume Dirty Bit", status: dirtyBit),
+            SafetyGateItem(id: "journal", title: "$LogFile Journal", status: logFile),
+            SafetyGateItem(id: "hiber", title: "Fast Startup", status: fastStartup),
+            SafetyGateItem(id: "bitlocker", title: "BitLocker", status: bitLocker)
+        ]
+    }
+
+    @ViewBuilder
+    private func driveDetailsDrawer(
+        drive: DetectedDrive,
+        managedRW: ManagedReadWriteMount?,
+        report: VolumeSafetyReport?,
+        isBusy: Bool
+    ) -> some View {
+        let mountPath = viewModel.effectiveMountPoint(for: drive)
+
+        VStack(alignment: .leading, spacing: 8) {
+            if let report {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("6-Gate Read-Only Safety Checklist")
+                        .font(.system(size: 10.2, weight: .semibold))
+                        .foregroundStyle(ShearTheme.silver)
+
+                    ForEach(buildSafetyGates(for: report)) { gate in
+                        HStack(spacing: 6) {
+                            safetyGateIcon(gate.status)
+                            Text(gate.title)
+                                .font(.system(size: 10.2))
+                                .foregroundStyle(ShearTheme.silver)
+                            Spacer(minLength: 6)
+                            Text(safetyGateLabel(gate.status))
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(safetyGateColor(gate.status))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+
+                if let meta = report.metadata {
+                    Divider()
+                        .overlay(ShearTheme.cardStroke)
+
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        Text("NTFS Volume Metadata")
+                            .font(.system(size: 10.2, weight: .semibold))
+                            .foregroundStyle(ShearTheme.silver)
+                        Text("NTFS \(meta.ntfsVersion ?? "?") · Cluster \(meta.clusterSize) B · Sector \(meta.bytesPerSector) B · MFT \(meta.mftRecordSize) B")
+                            .font(.system(size: 9.8, design: .monospaced))
+                            .foregroundStyle(ShearTheme.steel)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let serial = meta.volumeSerialHex {
+                            Text("Serial: \(serial) · Whole disk: /dev/\(drive.wholeDiskBSDName)")
+                                .font(.system(size: 9.8, design: .monospaced))
+                                .foregroundStyle(ShearTheme.steel)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            } else {
+                Text("Safety checklist populates after running Read-Only Inspection or enabling R/W.")
+                    .font(.system(size: 10.2))
+                    .foregroundStyle(ShearTheme.steel)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider()
+                .overlay(ShearTheme.cardStroke)
+
+            VStack(spacing: 6) {
+                if managedRW != nil {
+                    Button {
+                        viewModel.cleanMacOSJunk(for: drive)
+                    } label: {
+                        Label("Clean macOS Junk (.DS_Store & ._*)", systemImage: "sparkles")
+                            .font(.system(size: 10.6, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .padding(.horizontal, 8)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                    .help("Remove .DS_Store, AppleDouble ._* sidecars, and root macOS junk directories")
+                } else if viewModel.isPrivilegedHelperAvailable {
+                    Button {
+                        viewModel.inspectPhysicalDrive(drive)
+                    } label: {
+                        Label("Run Read-Only Safety Inspection", systemImage: "magnifyingglass")
+                            .font(.system(size: 10.6, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .padding(.horizontal, 8)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+                }
+
+                HStack(spacing: 6) {
+                    if let mountPath {
+                        Button {
+                            viewModel.copyPathToClipboard(mountPath)
+                        } label: {
+                            Label("Copy Path", systemImage: "link")
+                                .font(.system(size: 10.4, weight: .medium))
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5.5)
+                                .padding(.horizontal, 8)
+                                .background(ShearTheme.graphite)
+                                .foregroundStyle(ShearTheme.paper)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Button {
+                        viewModel.copyDriveSafetyReportToClipboard(for: drive)
+                    } label: {
+                        Label("Copy Safety Report", systemImage: "doc.on.doc")
+                            .font(.system(size: 10.4, weight: .medium))
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5.5)
+                            .padding(.horizontal, 8)
+                            .background(ShearTheme.graphite)
+                            .foregroundStyle(ShearTheme.paper)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .stroke(ShearTheme.controlStroke, lineWidth: 1)
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(8)
+        .background(ShearTheme.ink.opacity(0.45))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(ShearTheme.cardStroke, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+    }
+
+    @ViewBuilder
+    private func safetyGateIcon(_ status: SafetyGateStatus) -> some View {
+        switch status {
+        case .pass:
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(ShearTheme.statusGreen)
+        case .warning:
+            Image(systemName: "exclamationmark.circle.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(ShearTheme.reversedEmber)
+        case .fail:
+            Image(systemName: "xmark.octagon.fill")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.red)
+        case .neutral:
+            Image(systemName: "minus.circle")
+                .font(.system(size: 10))
+                .foregroundStyle(ShearTheme.steel)
+        }
+    }
+
+    private func safetyGateLabel(_ status: SafetyGateStatus) -> String {
+        switch status {
+        case .pass(let text), .warning(let text), .fail(let text), .neutral(let text):
+            return text
+        }
+    }
+
+    private func safetyGateColor(_ status: SafetyGateStatus) -> Color {
+        switch status {
+        case .pass: return ShearTheme.statusGreen
+        case .warning: return ShearTheme.reversedEmber
+        case .fail: return Color.red
+        case .neutral: return ShearTheme.steel
+        }
     }
 
     private func capacityBar(totalBytes: UInt64, availableBytes: UInt64?) -> some View {

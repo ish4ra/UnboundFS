@@ -122,6 +122,9 @@ struct SyntheticNTFSImageBuilder {
     var hiberfil: HiberfilFixture = .none
     var corruptMFTRecord3Fixup: Bool = false
     var omitBootSignature: Bool = false
+    var putRootIndexAllocationInExtensionRecord: Bool = false
+    var putLogFileInExtensionRecord: Bool = false
+    var cyclicRootAttributeList: Bool = false
 
     func build() -> Data {
         let clusterSize = Int(bytesPerSector) * Int(sectorsPerCluster)
@@ -153,32 +156,45 @@ struct SyntheticNTFSImageBuilder {
         // Only populate MFT records if image actually accommodates them.
         let mftOffset = Int(mftCluster) * clusterSize
         let mftRecordSize = 1024
-        guard mftOffset + (17 * mftRecordSize) <= totalBytes else {
+        guard mftOffset + (20 * mftRecordSize) <= totalBytes else {
             return Data(image)
         }
 
         // Reserve clusters:
         // - MFT: 8 clusters starting at mftCluster (holds up to 32 records at 4 KB cluster or more at 64 KB)
-        // - $LogFile data: cluster 14 (2 clusters)
-        // - hiberfil.sys non-resident data: cluster 18 (1 cluster)
-        let logFileLCN: UInt64 = min(mftCluster + 8, totalClusters - 4)
-        let hiberLCN: UInt64 = min(logFileLCN + 2, totalClusters - 2)
+        // - $LogFile data: mftCluster + 8 (2 clusters)
+        // - hiberfil.sys non-resident data: logFileLCN + 2 (1 cluster)
+        // - root $INDEX_ALLOCATION block: hiberLCN + 2 (1 cluster)
+        let logFileLCN: UInt64 = min(mftCluster + 8, totalClusters - 6)
+        let hiberLCN: UInt64 = min(logFileLCN + 2, totalClusters - 4)
+        let indexAllocLCN: UInt64 = min(hiberLCN + 2, totalClusters - 2)
 
         // 2. MFT Record 0 ($MFT) with non-resident $DATA runlist covering 8 clusters at mftCluster
-        let mftDataAttr = buildNonResidentDataAttribute(lcn: mftCluster, clusterCount: 8, realSize: UInt64(8 * clusterSize))
+        let mftDataAttr = buildNonResidentAttribute(typeCode: 0x80, lcn: mftCluster, clusterCount: 8, realSize: UInt64(8 * clusterSize))
         let record0 = buildMFTRecord(attributes: [mftDataAttr], usn: 0x0001)
         copy(record0, into: &image, at: mftOffset)
 
-        // 3. MFT Record 2 ($LogFile)
+        // 3. MFT Record 2 ($LogFile) — optionally placed in extension MFT record 18 via $ATTRIBUTE_LIST (0x20)
         let logPageOffset = Int(logFileLCN) * clusterSize
         let logBytes = buildLogFileBytes(fixture: logFile)
         if logPageOffset + logBytes.count <= totalBytes {
             copy(logBytes, into: &image, at: logPageOffset)
         }
         let logClusters = UInt64(max(1, (logBytes.count + clusterSize - 1) / clusterSize))
-        let logDataAttr = buildNonResidentDataAttribute(lcn: logFileLCN, clusterCount: logClusters, realSize: UInt64(logBytes.count))
-        let record2 = buildMFTRecord(attributes: [logDataAttr], usn: 0x0002)
-        copy(record2, into: &image, at: mftOffset + 2 * mftRecordSize)
+        let logDataAttr = buildNonResidentAttribute(typeCode: 0x80, lcn: logFileLCN, clusterCount: logClusters, realSize: UInt64(logBytes.count))
+        if putLogFileInExtensionRecord {
+            let logExtRecordIndex: UInt64 = 18
+            let attrListPayload = buildAttributeListEntry(typeCode: 0x80, recordNumber: logExtRecordIndex)
+            let attrListAttr = buildResidentAttribute(typeCode: 0x20, payload: attrListPayload)
+            let record2 = buildMFTRecord(attributes: [attrListAttr], usn: 0x0002)
+            copy(record2, into: &image, at: mftOffset + 2 * mftRecordSize)
+
+            let record18 = buildMFTRecord(attributes: [logDataAttr], usn: 0x0012)
+            copy(record18, into: &image, at: mftOffset + Int(logExtRecordIndex) * mftRecordSize)
+        } else {
+            let record2 = buildMFTRecord(attributes: [logDataAttr], usn: 0x0002)
+            copy(record2, into: &image, at: mftOffset + 2 * mftRecordSize)
+        }
 
         // 4. MFT Record 3 ($Volume)
         var volumeAttrs: [[UInt8]] = []
@@ -215,15 +231,56 @@ struct SyntheticNTFSImageBuilder {
             if hiberOffset + content.count <= totalBytes {
                 copy(content, into: &image, at: hiberOffset)
             }
-            let dataAttr = buildNonResidentDataAttribute(lcn: hiberLCN, clusterCount: 1, realSize: UInt64(content.count))
+            let dataAttr = buildNonResidentAttribute(typeCode: 0x80, lcn: hiberLCN, clusterCount: 1, realSize: UInt64(content.count))
             let record16 = buildMFTRecord(attributes: [dataAttr], usn: 0x0010)
             copy(record16, into: &image, at: mftOffset + Int(hiberRecordIndex) * mftRecordSize)
         }
 
-        let indexRootPayload = buildIndexRootPayload(entries: rootEntries)
-        let indexRootAttr = buildResidentAttribute(typeCode: 0x90, name: "$I30", payload: indexRootPayload)
-        let record5 = buildMFTRecord(attributes: [indexRootAttr], usn: 0x0005)
-        copy(record5, into: &image, at: mftOffset + 5 * mftRecordSize)
+        if putRootIndexAllocationInExtensionRecord {
+            // Base record 5 has an empty $INDEX_ROOT plus $ATTRIBUTE_LIST pointing to record 17 ($INDEX_ALLOCATION).
+            let rootExtRecordIndex: UInt64 = 17
+            let emptyRootPayload = buildIndexRootPayload(entries: [])
+            let indexRootAttr = buildResidentAttribute(typeCode: 0x90, name: "$I30", payload: emptyRootPayload)
+            let attrListPayload = buildAttributeListEntry(typeCode: 0xA0, recordNumber: rootExtRecordIndex)
+            let attrListAttr = buildResidentAttribute(typeCode: 0x20, payload: attrListPayload)
+            let record5 = buildMFTRecord(attributes: [attrListAttr, indexRootAttr], usn: 0x0005)
+            copy(record5, into: &image, at: mftOffset + 5 * mftRecordSize)
+
+            let indxBlock = buildIndexAllocationBlock(entries: rootEntries, usn: 0x0055)
+            let indxOffset = Int(indexAllocLCN) * clusterSize
+            if indxOffset + indxBlock.count <= totalBytes {
+                copy(indxBlock, into: &image, at: indxOffset)
+            }
+            let indexAllocAttr = buildNonResidentAttribute(
+                typeCode: 0xA0,
+                name: "$I30",
+                lcn: indexAllocLCN,
+                clusterCount: 1,
+                realSize: UInt64(indxBlock.count)
+            )
+            let record17 = buildMFTRecord(attributes: [indexAllocAttr], usn: 0x0011)
+            copy(record17, into: &image, at: mftOffset + Int(rootExtRecordIndex) * mftRecordSize)
+        } else if cyclicRootAttributeList {
+            // Crafted cyclic $ATTRIBUTE_LIST pointing back to record 5 and to extension record 17 -> record 5.
+            let rootExtRecordIndex: UInt64 = 17
+            let indexRootPayload = buildIndexRootPayload(entries: rootEntries)
+            let indexRootAttr = buildResidentAttribute(typeCode: 0x90, name: "$I30", payload: indexRootPayload)
+            let attrListPayload = buildAttributeListEntry(typeCode: 0x90, recordNumber: 5)
+                + buildAttributeListEntry(typeCode: 0xA0, recordNumber: rootExtRecordIndex)
+            let attrListAttr = buildResidentAttribute(typeCode: 0x20, payload: attrListPayload)
+            let record5 = buildMFTRecord(attributes: [attrListAttr, indexRootAttr], usn: 0x0005)
+            copy(record5, into: &image, at: mftOffset + 5 * mftRecordSize)
+
+            let backRefPayload = buildAttributeListEntry(typeCode: 0x20, recordNumber: 5)
+            let backRefAttr = buildResidentAttribute(typeCode: 0x20, payload: backRefPayload)
+            let record17 = buildMFTRecord(attributes: [backRefAttr], usn: 0x0011)
+            copy(record17, into: &image, at: mftOffset + Int(rootExtRecordIndex) * mftRecordSize)
+        } else {
+            let indexRootPayload = buildIndexRootPayload(entries: rootEntries)
+            let indexRootAttr = buildResidentAttribute(typeCode: 0x90, name: "$I30", payload: indexRootPayload)
+            let record5 = buildMFTRecord(attributes: [indexRootAttr], usn: 0x0005)
+            copy(record5, into: &image, at: mftOffset + 5 * mftRecordSize)
+        }
 
         return Data(image)
     }
@@ -331,8 +388,17 @@ struct SyntheticNTFSImageBuilder {
         return attr
     }
 
-    private func buildNonResidentDataAttribute(lcn: UInt64, clusterCount: UInt64, realSize: UInt64) -> [UInt8] {
-        let runsOffset = 64
+    private func buildNonResidentAttribute(
+        typeCode: UInt32,
+        name: String = "",
+        lcn: UInt64,
+        clusterCount: UInt64,
+        realSize: UInt64,
+        lowestVCN: UInt64 = 0
+    ) -> [UInt8] {
+        let nameBytes = encodeUTF16LE(name)
+        let nameOffset = 64
+        let runsOffset = align8(nameOffset + nameBytes.count)
         var runBytes: [UInt8] = []
         // Encode 2-byte length + 2-byte positive LCN delta (header 0x22)
         runBytes.append(0x22)
@@ -344,21 +410,37 @@ struct SyntheticNTFSImageBuilder {
 
         let totalLength = align8(runsOffset + runBytes.count)
         var attr = [UInt8](repeating: 0, count: totalLength)
-        writeUInt32LE(&attr, at: 0, value: 0x80) // $DATA
+        writeUInt32LE(&attr, at: 0, value: typeCode)
         writeUInt32LE(&attr, at: 4, value: UInt32(totalLength))
         attr[8] = 1 // Non-resident
-        writeUInt64LE(&attr, at: 16, value: 0) // lowest VCN
-        writeUInt64LE(&attr, at: 24, value: clusterCount > 0 ? clusterCount - 1 : 0) // highest VCN
+        attr[9] = UInt8(name.utf16.count)
+        writeUInt16LE(&attr, at: 10, value: name.isEmpty ? 0 : UInt16(nameOffset))
+        writeUInt64LE(&attr, at: 16, value: lowestVCN)
+        writeUInt64LE(&attr, at: 24, value: clusterCount > 0 ? lowestVCN + clusterCount - 1 : lowestVCN)
         writeUInt16LE(&attr, at: 32, value: UInt16(runsOffset))
         writeUInt64LE(&attr, at: 40, value: realSize) // allocated size
         writeUInt64LE(&attr, at: 48, value: realSize) // real size
         writeUInt64LE(&attr, at: 56, value: realSize) // initialized size
+        if !nameBytes.isEmpty {
+            copy(nameBytes, into: &attr, at: nameOffset)
+        }
         copy(runBytes, into: &attr, at: runsOffset)
         return attr
     }
 
-    private func buildIndexRootPayload(entries: [(recordNumber: UInt64, fileName: String)]) -> [UInt8] {
-        // 16-byte INDEX_ROOT header + 16-byte INDEX_HEADER + entries + 16-byte terminal entry
+    private func buildAttributeListEntry(typeCode: UInt32, recordNumber: UInt64, startingVCN: UInt64 = 0) -> [UInt8] {
+        var entry = [UInt8](repeating: 0, count: 32)
+        writeUInt32LE(&entry, at: 0, value: typeCode)
+        writeUInt16LE(&entry, at: 4, value: 32) // entry length (aligned to 8, >= 26)
+        entry[6] = 0 // name length
+        entry[7] = 26 // name offset
+        writeUInt64LE(&entry, at: 8, value: startingVCN)
+        writeUInt64LE(&entry, at: 16, value: recordNumber | (UInt64(1) << 48))
+        writeUInt16LE(&entry, at: 24, value: 0) // attribute ID
+        return entry
+    }
+
+    private func buildIndexEntryBlob(entries: [(recordNumber: UInt64, fileName: String)]) -> [UInt8] {
         var entryBlob: [UInt8] = []
         for entry in entries {
             let nameUTF16 = encodeUTF16LE(entry.fileName)
@@ -382,7 +464,11 @@ struct SyntheticNTFSImageBuilder {
         writeUInt16LE(&lastEntry, at: 8, value: 16)
         writeUInt32LE(&lastEntry, at: 12, value: 0x02)
         entryBlob.append(contentsOf: lastEntry)
+        return entryBlob
+    }
 
+    private func buildIndexRootPayload(entries: [(recordNumber: UInt64, fileName: String)]) -> [UInt8] {
+        let entryBlob = buildIndexEntryBlob(entries: entries)
         var payload = [UInt8](repeating: 0, count: 32 + entryBlob.count)
         // INDEX_ROOT header (0..15)
         writeUInt32LE(&payload, at: 0, value: 0x30) // $FILE_NAME
@@ -395,6 +481,25 @@ struct SyntheticNTFSImageBuilder {
         writeUInt32LE(&payload, at: 24, value: UInt32(16 + entryBlob.count))
         copy(entryBlob, into: &payload, at: 32)
         return payload
+    }
+
+    private func buildIndexAllocationBlock(entries: [(recordNumber: UInt64, fileName: String)], usn: UInt16) -> [UInt8] {
+        var block = [UInt8](repeating: 0, count: 4096)
+        copy(Array("INDX".utf8), into: &block, at: 0)
+        let usaOffset = 0x28
+        let usaCount: UInt16 = 9 // 1 USN + 8 sectors (4096 / 512)
+        writeUInt16LE(&block, at: 0x04, value: UInt16(usaOffset))
+        writeUInt16LE(&block, at: 0x06, value: usaCount)
+
+        let entryBlob = buildIndexEntryBlob(entries: entries)
+        // Index Node Header starts at 0x18 (24); entries start at 0x40 (64 = 24 + 40), cleanly after USA fixup array.
+        writeUInt32LE(&block, at: 24, value: 40)
+        writeUInt32LE(&block, at: 28, value: UInt32(40 + entryBlob.count))
+        writeUInt32LE(&block, at: 32, value: UInt32(4096 - 24))
+        copy(entryBlob, into: &block, at: 64)
+
+        encodeUSAFixups(&block, usaOffset: usaOffset, usn: usn)
+        return block
     }
 
     private func encodeUSAFixups(_ buffer: inout [UInt8], usaOffset: Int, usn: UInt16) {

@@ -27,13 +27,23 @@ struct UnboundFSApp: App {
 
     @ViewBuilder
     private var menuBarIcon: some View {
-        if let templateImage = Self.loadShearMenuBarTemplate() {
-            Image(nsImage: templateImage)
-                .accessibilityLabel("UnboundFS")
-        } else {
-            Image(systemName: "externaldrive")
-                .accessibilityLabel("UnboundFS")
+        let activeCount = viewModel.managedReadWriteMounts.count
+        let labelText = activeCount == 0
+            ? "UnboundFS"
+            : "UnboundFS — \(activeCount) Read/Write drive\(activeCount == 1 ? "" : "s") active"
+        HStack(spacing: 3) {
+            if let templateImage = Self.loadShearMenuBarTemplate() {
+                Image(nsImage: templateImage)
+            } else {
+                Image(systemName: "externaldrive")
+            }
+            if activeCount > 0 {
+                Text("\(activeCount)")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
         }
+        .accessibilityLabel(labelText)
     }
 
     /// Loads the approved monochrome Shear template PNG from the `.app` bundle's Resources
