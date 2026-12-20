@@ -662,9 +662,8 @@ internal struct NTFSMFTParser {
                 if remaining == 0 { break }
                 combinedRuns.append(contentsOf: extent.dataRuns.prefix(remaining))
             }
-            let resolvedRealSize = sorted.first(where: { $0.lowestVCN == 0 })?.realSize
-                ?? sorted.map(\.realSize).max()
-                ?? 0
+            let resolvedRealSize: UInt64 = sorted.first(where: { $0.lowestVCN == 0 })?.realSize
+                ?? (sorted.map(\.realSize).max() ?? 0)
             merged.append(NTFSAttribute(
                 typeCode: key.typeCode,
                 name: key.name,
