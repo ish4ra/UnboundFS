@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.2.0-beta.12/UnboundFS-0.2.0-beta.12-macOS-universal.dmg"><img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220"></a>&nbsp;&nbsp;<a href="#homebrew"><img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220"></a>
+  <a href="https://github.com/ish4ra/UnboundFS/releases/download/v0.3.0-beta.1/UnboundFS-0.3.0-beta.1-macOS-universal.dmg"><img src="design/brand/github/btn-download-macos.svg" alt="Download for macOS" width="220"></a>&nbsp;&nbsp;<a href="#homebrew"><img src="design/brand/github/btn-install-homebrew.svg" alt="Install with Homebrew" width="220"></a>
 </p>
 
 <p align="center">
@@ -31,14 +31,15 @@
 </p>
 
 > [!IMPORTANT]
-> **UnboundFS is in Public Beta (`v0.2.0-beta.12`).** Physical external NTFS USB & SSD Read/Write,
+> **UnboundFS is in Public Beta (`v0.3.0-beta.1`).** Physical external NTFS USB & SSD Read/Write,
 > 1-Time Persistent App Identity (preserving Full Disk Access across updates), 1-Time Passwordless
 > Mode, zero-click Remembered Drive Auto-R/W, and zero-password in-app updates have been verified
-> on Apple Silicon M1 (`macOS 15.6.1 Sequoia`), while automatic `127.0.0.1` sidebar hiding
-> (`-o nobrowse`), native Desktop drive icons, and Light/Dark Shear theme + code-sign-safe dynamic
-> app icon switching are verified on `macos-15` CI alongside all 4 cross-OS CI verification jobs
-> (`ubuntu-latest`, `macos-15` Universal `arm64 + x86_64` live `/dev/rdisk*` + `/dev/disk*` +
-> passwordless + persistent signing, Linux kernel `ntfs3`, and Microsoft Windows `chkdsk`).
+> on Apple Silicon M1 (`macOS 15.6.1 Sequoia`), while Phase 6 upgrades (NTFS `$ATTRIBUTE_LIST`
+> extension-record inspection, open-file Eject blocker detection, AppleDouble-verified macOS junk
+> cleaner, TCC-safe detached `.app` icon switching, and 6-gate drive details drawer) are verified
+> across all 4 cross-OS CI verification jobs (`ubuntu-latest`, `macos-15` Universal `arm64 + x86_64`
+> live `/dev/rdisk*` + `/dev/disk*` + passwordless + persistent signing, Linux kernel `ntfs3`, and
+> Microsoft Windows `chkdsk` — 65/65 unit tests passing).
 > Physical Windows PC cross-OS verification on a real USB stick is queued before `v1.0.0` Stable.
 > Always keep backups of important data before enabling write mode.
 
@@ -50,7 +51,7 @@
 | :--- | :---: | :---: | :---: |
 | **100% Free & Open Source (`GPL-2.0-or-later`)** | Yes | No (paid license) | Partial / Mixed |
 | **No Kernel Extensions & No Reduced Security / SIP Disable** | Yes (`OpenMacFUSE`) | Usually requires kext / Reduced Security | Requires macFUSE kext or Apple hidden rw mount |
-| **Strict `O_RDONLY` Pre-Mount NTFS Safety Gate** | Yes (blocks BitLocker, dirty `$Volume`, `hiberfil.sys`, `$LogFile v2.0`) | Built-in | Varies / manual |
+| **Strict `O_RDONLY` Pre-Mount NTFS Safety Gate** | Yes (6-gate + `$ATTRIBUTE_LIST`, blocks BitLocker, dirty `$Volume`, `hiberfil.sys`, `$LogFile v2.0`) | Built-in | Varies / manual |
 | **Native SwiftUI Menu Bar App (Apple Silicon + Intel)** | Yes | Yes | Varies |
 | **Optional Passwordless Mode + Persistent FDA Across Updates** | Yes (zero 24/7 daemons) | Yes (uses system daemon) | No |
 
@@ -60,19 +61,20 @@
 
 - **100% Free & Open Source (`GPL-2.0-or-later`):** Zero paid tiers, zero subscriptions, zero accounts, zero telemetry.
 - **Zero Kernel Extensions & Zero SIP Disable:** Runs completely in user space via statically linked **`OpenMacFUSE`** (MIT, in-process localhost NFSv4.0 loopback with `nobrowse`) + **`ntfs-3g 2026.11.30`** (`GPL-2.0-or-later`). Works on Apple Silicon and Intel Macs with standard macOS security enabled.
-- **Universal macOS App (`arm64` + `x86_64`):** Native SwiftUI + AppKit menu bar app styled in **Shear (Silver & Ember)** — not an Electron or web wrapper.
-- **Seamless Plug-In UX (Zero Repeated Prompts, Zero `127.0.0.1` Clutter):**
-  - **Automatic Desktop Drive Icons:** Active R/W drives appear directly on your **Desktop** with Apple's native External Drive icon (double-click to browse, drag & drop files, Open/Save dialogs) while keeping Finder's Locations sidebar completely free of `127.0.0.1` clutter — and disappear automatically on Eject, Disable R/W, or unplug.
-  - **Automatic Floating Plug-In HUD:** Plug in an external NTFS drive while UnboundFS runs in the background for a dynamically sized Shear HUD (**Keep Read-Only** | **Enable Read/Write**).
-  - **Remember This Drive (Auto-Enable R/W):** Opt in per drive (matched by hardware Volume UUID with name/capacity fallback) to automatically run safety checks and enable Read/Write on every future plug-in.
-  - **Optional 1-Time Passwordless Mode:** Enter your Mac password once to install root-locked helpers under `/usr/local/libexec/unboundfs/` + a strictly scoped `visudo`-validated `/etc/sudoers.d/unboundfs` rule — zero repeated password prompts and zero background daemons, removable in 1 click.
-  - **1-Time Persistent App Identity:** Creates an isolated per-Mac local signing keychain (`~/Library/Application Support/UnboundFS/signing/`) so **macOS Full Disk Access survives every future in-app update** without a paid Apple Developer certificate.
-- **Data Integrity First (`O_RDONLY` Pre-Mount Safety Gate):**
+- **Universal macOS App (`arm64` + `x86_64`):** Native SwiftUI + AppKit menu bar app styled in **Shear (Silver & Ember)** with unified Dark & Light themes + code-sign-safe `.app` icon switching — not an Electron or web wrapper.
+- **Seamless Daily-Driver UX (Zero Repeated Prompts, Zero `127.0.0.1` Clutter):**
+  - **Automatic Desktop Drive Icons:** Active R/W drives appear directly on your **Desktop** with Apple's native External Drive icon while keeping Finder's Locations sidebar free of `127.0.0.1` clutter — and disappear automatically on Eject, Disable R/W, or unplug.
+  - **Smart "What's Blocking Eject?" Detector:** When an app or macOS indexer (`Spotlight`, `Quick Look`, etc.) blocks Eject or Disable R/W, UnboundFS identifies the exact processes and open files, lets you gently quit regular GUI apps, and retries in one click.
+  - **Opt-In AppleDouble-Verified macOS Junk Cleaner:** Cleans `.DS_Store`, verified `._*` AppleDouble sidecars (`00 05 16 07` magic check), and root `.Trashes` / `.TemporaryItems` / `.fseventsd` / `.Spotlight-V100` on demand or optionally before ejecting — keeping drives spotless for Windows PCs and Smart TVs.
+  - **Collapsible Details & Tools Drawer + Multi-Drive Bulk Bar:** Inspect all 6 read-only safety gates & NTFS metadata per drive, copy paths/reports, manage multi-partition SSDs and USB hubs cleanly, and run 1-click **Disable All R/W** or **Eject All**.
+  - **Automatic Floating Plug-In HUD & Remember This Drive:** Opt in per drive (with individual forget controls in Settings) to automatically run safety checks and enable Read/Write on every future plug-in.
+  - **Optional 1-Time Passwordless Mode + 1-Time Persistent App Identity:** Root-locked helper under `/usr/local/libexec/unboundfs/` (`visudo`-validated rule, zero 24/7 daemons, 1-click uninstall) plus a per-Mac local signing keychain so **macOS Full Disk Access survives every future in-app update**.
+- **Data Integrity First (6-Gate `O_RDONLY` Pre-Mount Safety Engine):**
   - External NTFS volumes always default to **Read-Only** until you opt in.
-  - Inspects raw `/dev/rdisk*` partitions strictly `O_RDONLY` before unmounting or enabling writes.
+  - Inspects raw `/dev/rdisk*` partitions strictly `O_RDONLY` (including fragmented `$ATTRIBUTE_LIST` extension MFT records) before unmounting or enabling writes.
   - Hard-blocks **BitLocker** (`-FVE-FS-`), dirty **`$Volume`** flags (`0x0001`), active Windows **Fast Startup / `hiberfil.sys`**, **`$LogFile` v2.0** Windows cached metadata, and torn/corrupt MFT headers.
-  - Supports Windows 10/11 USB **Quick-Removal v1.1** unclosed journal recovery (`ntfs-3g -o rw,recover`), `windows_names`, Unicode NFC normalization, live R/W free-space reporting, Safe Eject, **Disable R/W** (switch back to Read-Only), Safe-Quit guard, and automatic dead-loopback NFS orphan cleanup.
-- **Built-In SHA-256 Verified Self-Updater:** Separate **Stable** and **Beta** channels with live `0% → 100%` download progress, strict GitHub HTTPS host allowlist, streaming SHA-256 verification, automatic persistent identity preservation, and atomic in-place relaunch.
+  - Supports Windows 10/11 USB **Quick-Removal v1.1** unclosed journal recovery (`ntfs-3g -o rw,recover`), `windows_names`, Unicode NFC normalization, live R/W free-space reporting, Safe Eject, **Disable R/W**, Safe-Quit guard, and dead-loopback NFS orphan cleanup.
+- **Built-In SHA-256 Verified Self-Updater & Live Diagnostics:** Separate **Stable** and **Beta** channels with live `0% → 100%` download progress, streaming SHA-256 verification, automatic persistent identity preservation, inline live event log viewer, and `.md` diagnostics export.
 
 ---
 
