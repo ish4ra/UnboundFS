@@ -79,8 +79,8 @@ struct SetupGuideView: View {
 
             guideCard(
                 icon: "externaldrive.badge.exclamationmark",
-                title: "3. Data Safety Policy",
-                body: "Drives always default to Read-Only. Before enabling Read/Write, UnboundFS inspects the raw partition read-only and blocks writes if Windows Fast Startup (hiberfil.sys), a dirty $Volume flag, an unclean $LogFile journal, or BitLocker is detected. Always click Eject or Disable R/W before unplugging."
+                title: "3. Data Safety & Daily Tools",
+                body: "Drives always default to Read-Only. Before enabling Read/Write, UnboundFS runs a 6-gate read-only inspection (including fragmented $ATTRIBUTE_LIST extension records) and blocks writes if Windows Fast Startup (hiberfil.sys), a dirty $Volume flag, an unclean $LogFile journal, or BitLocker is detected. If an app blocks Eject, UnboundFS identifies the exact process and lets you quit it cleanly. Open a drive's Details & Tools drawer anytime to inspect safety gates or clean macOS .DS_Store & ._* junk."
             )
 
             guideCard(

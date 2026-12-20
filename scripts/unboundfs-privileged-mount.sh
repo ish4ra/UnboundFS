@@ -102,7 +102,7 @@ record_managed_mount() {
     local mnt="$2"
     local tmp_tab="${MANAGED_MOUNTS_TAB}.tmp.$$"
     if [[ -f "$MANAGED_MOUNTS_TAB" ]]; then
-        grep -Fv "|${mnt}" "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
+        awk -F'|' -v mnt="$mnt" '$2 != mnt' "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
     else
         : > "$tmp_tab"
     fi
@@ -117,7 +117,7 @@ forget_managed_mount() {
         return 0
     fi
     local tmp_tab="${MANAGED_MOUNTS_TAB}.tmp.$$"
-    grep -Fv "|${mnt}" "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
+    awk -F'|' -v mnt="$mnt" '$2 != mnt' "$MANAGED_MOUNTS_TAB" > "$tmp_tab" 2>/dev/null || true
     mv -f "$tmp_tab" "$MANAGED_MOUNTS_TAB"
     chmod 644 "$MANAGED_MOUNTS_TAB" 2>/dev/null || true
 }
@@ -129,7 +129,7 @@ reclaim_orphaned_mount_point() {
     fi
 
     # Case 1: Leftover empty directory not in /sbin/mount -> safe rmdir so we reuse /Volumes/<name>
-    if ! /sbin/mount | grep -Fq " on ${candidate} "; then
+    if ! /sbin/mount | grep -Fq " on ${candidate} ("; then
         if [[ -d "$candidate" ]]; then
             rmdir "$candidate" 2>/dev/null || true
         fi
@@ -137,9 +137,20 @@ reclaim_orphaned_mount_point() {
         return 0
     fi
 
-    # Case 2: OpenMacFUSE ntfs-3g process exists for this mount, but its /dev/diskNsM disappeared
+    # Case 2: OpenMacFUSE ntfs-3g process exists for this exact mount point, but its /dev/diskNsM disappeared
     local stale_dev
-    stale_dev="$(/bin/ps -axo args | grep 'ntfs-3g' | grep 'openmacfuse_' | grep -F " ${candidate}" | awk '{for(i=1;i<=NF;i++) if ($i ~ /^\/dev\/r?disk[1-9][0-9]*s[1-9][0-9]*$/) {print $i; exit}}' || true)"
+    stale_dev="$(/bin/ps -axo args | awk -v suffix=" ${candidate}" '
+        index($0, "ntfs-3g") > 0 && index($0, "openmacfuse_") > 0 {
+            sub(/[[:space:]]+$/, "")
+            if (length($0) >= length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix) {
+                for (i = 1; i <= NF; i++) {
+                    if ($i ~ /^\/dev\/r?disk[1-9][0-9]*s[1-9][0-9]*$/) {
+                        print $i
+                        exit
+                    }
+                }
+            }
+        }' || true)"
     if [[ -n "$stale_dev" ]]; then
         local stale_bsd="${stale_dev#/dev/r}"
         stale_bsd="${stale_bsd#/dev/}"
@@ -152,9 +163,17 @@ reclaim_orphaned_mount_point() {
     fi
 
     # Case 3: Dead 127.0.0.1:/ loopback NFS mount whose ntfs-3g / FUSE server process already exited
-    # (e.g., watchdog terminated after USB yank) -> zero server processes reference this mount point.
+    # (e.g., watchdog terminated after USB yank) -> zero server processes reference this exact mount point.
     if /sbin/mount | grep -E "^(127\.0\.0\.1|localhost):/.* on " | grep -Fq " on ${candidate} (nfs,"; then
-        if ! /bin/ps -axo args | grep -v 'unboundfs-privileged-mount\.sh' | grep -Fq " ${candidate}"; then
+        if ! /bin/ps -axo args | awk -v suffix=" ${candidate}" '
+            index($0, "unboundfs-privileged-mount.sh") == 0 {
+                sub(/[[:space:]]+$/, "")
+                if (length($0) >= length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix) {
+                    found = 1
+                    exit 0
+                }
+            }
+            END { exit(found ? 0 : 1) }'; then
             /sbin/umount -f "$candidate" >/dev/null 2>&1 || true
             rmdir "$candidate" 2>/dev/null || true
             forget_managed_mount "$candidate"
@@ -171,11 +190,19 @@ cleanup_all_orphans() {
             if [[ "$mnt" != /Volumes/* ]]; then
                 continue
             fi
-            if [[ ! -e "/dev/${bsd}" ]] || ! /bin/ps -axo args | grep 'ntfs-3g' | grep 'openmacfuse_' | grep -Fq " ${mnt}"; then
+            if [[ ! -e "/dev/${bsd}" ]] || ! /bin/ps -axo args | awk -v suffix=" ${mnt}" '
+                index($0, "ntfs-3g") > 0 && index($0, "openmacfuse_") > 0 {
+                    sub(/[[:space:]]+$/, "")
+                    if (length($0) >= length(suffix) && substr($0, length($0) - length(suffix) + 1) == suffix) {
+                        found = 1
+                        exit 0
+                    }
+                }
+                END { exit(found ? 0 : 1) }'; then
                 if /sbin/mount | grep -Fq " on ${mnt} (nfs,"; then
                     /sbin/umount -f "$mnt" >/dev/null 2>&1 || true
                 fi
-                if [[ -d "$mnt" ]] && ! /sbin/mount | grep -Fq " on ${mnt} "; then
+                if [[ -d "$mnt" ]] && ! /sbin/mount | grep -Fq " on ${mnt} ("; then
                     rmdir "$mnt" 2>/dev/null || true
                 fi
                 forget_managed_mount "$mnt"

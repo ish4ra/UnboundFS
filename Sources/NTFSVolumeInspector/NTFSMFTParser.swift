@@ -18,6 +18,7 @@ internal struct NTFSAttribute {
     let isNonResident: Bool
     let residentData: [UInt8]?
     let dataRuns: [NTFSDataRun]
+    let lowestVCN: UInt64
     let realSize: UInt64
 }
 
@@ -32,7 +33,8 @@ internal struct NTFSVolumeRecordInfo {
     let isCorrupted: Bool
 }
 
-/// Bounds-checked parser for NTFS MFT records, data runs, `$Volume`, `$LogFile`, and root directory `hiberfil.sys`.
+/// Bounds-checked parser for NTFS MFT records, `$ATTRIBUTE_LIST` extension records,
+/// data runs, `$Volume`, `$LogFile`, and root directory `hiberfil.sys`.
 internal struct NTFSMFTParser {
     // Well-known MFT record numbers
     static let mftRecordNumber: UInt64 = 0
@@ -41,6 +43,7 @@ internal struct NTFSMFTParser {
     static let rootDirectoryRecordNumber: UInt64 = 5
 
     // Well-known NTFS attribute type codes
+    static let attrAttributeList: UInt32 = 0x20
     static let attrVolumeName: UInt32 = 0x60
     static let attrVolumeInformation: UInt32 = 0x70
     static let attrData: UInt32 = 0x80
@@ -55,6 +58,9 @@ internal struct NTFSMFTParser {
 
     // Safety limits against crafted/malicious volumes
     private static let maxAttributesPerRecord = 256
+    private static let maxAttributeListBytes = 262_144
+    private static let maxAttributeListEntries = 2048
+    private static let maxExtensionRecords = 64
     private static let maxDataRuns = 4096
     private static let maxIndexAllocationBlocks = 2048
     private static let maxIndexEntriesPerNode = 16384
@@ -117,7 +123,7 @@ internal struct NTFSMFTParser {
     // MARK: - $Volume (Record 3)
 
     internal func inspectVolumeRecord() -> NTFSVolumeRecordInfo {
-        guard let record = readMFTRecord(number: Self.volumeRecordNumber) else {
+        guard let attributes = parseAllAttributes(forRecordNumber: Self.volumeRecordNumber) else {
             return NTFSVolumeRecordInfo(
                 volumeLabel: nil,
                 ntfsVersion: nil,
@@ -129,7 +135,6 @@ internal struct NTFSMFTParser {
             )
         }
 
-        let attributes = parseAttributes(in: record)
         var label: String?
         var version: String?
         var flags: UInt16?
@@ -205,11 +210,10 @@ internal struct NTFSMFTParser {
     }
 
     internal func inspectLogFileDetailed() -> LogFileInspectionResult {
-        guard let record = readMFTRecord(number: Self.logFileRecordNumber) else {
+        guard let attributes = parseAllAttributes(forRecordNumber: Self.logFileRecordNumber) else {
             return LogFileInspectionResult(state: .unreadable, isRecoverableV1: false, detail: "MFT record 2 unreadable")
         }
 
-        let attributes = parseAttributes(in: record)
         guard let dataAttr = attributes.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
             return LogFileInspectionResult(state: .unreadable, isRecoverableV1: false, detail: "$LogFile $DATA missing")
         }
@@ -391,20 +395,18 @@ internal struct NTFSMFTParser {
     // MARK: - Root Directory (Record 5) & hiberfil.sys
 
     internal func inspectHibernationState() -> HibernationState {
-        guard let rootRecord = readMFTRecord(number: Self.rootDirectoryRecordNumber) else {
+        guard let rootAttributes = parseAllAttributes(forRecordNumber: Self.rootDirectoryRecordNumber) else {
             return .unreadable
         }
 
-        let rootAttributes = parseAttributes(in: rootRecord)
         guard let hiberfilRecordNumber = findRootEntry(namedLowercased: "hiberfil.sys", in: rootAttributes) else {
             return .notPresent
         }
 
-        guard let hiberRecord = readMFTRecord(number: hiberfilRecordNumber) else {
+        guard let hiberAttrs = parseAllAttributes(forRecordNumber: hiberfilRecordNumber) else {
             return .unreadable
         }
 
-        let hiberAttrs = parseAttributes(in: hiberRecord)
         guard let dataAttr = hiberAttrs.first(where: { $0.typeCode == Self.attrData && $0.name.isEmpty }) else {
             return .unreadable
         }
@@ -536,7 +538,146 @@ internal struct NTFSMFTParser {
         return nil
     }
 
-    // MARK: - Attribute & Data Run Decoding
+    // MARK: - Attribute & Data Run Decoding ($ATTRIBUTE_LIST Extension Support)
+
+    private struct AttributeKey: Hashable {
+        let typeCode: UInt32
+        let name: String
+    }
+
+    /// Reads an MFT base record and resolves any `$ATTRIBUTE_LIST` (`0x20`) extension MFT
+    /// records (resident or non-resident), merging multi-extent non-resident data runs
+    /// ordered by `lowestVCN`. Protected against cycles and oversized crafted lists.
+    internal func parseAllAttributes(forRecordNumber baseRecordNumber: UInt64) -> [NTFSAttribute]? {
+        guard let baseRecord = readMFTRecord(number: baseRecordNumber) else {
+            return nil
+        }
+
+        var collected = parseAttributes(in: baseRecord)
+        let attrListAttrs = collected.filter { $0.typeCode == Self.attrAttributeList }
+        guard !attrListAttrs.isEmpty else {
+            return Self.mergeNonResidentExtents(collected)
+        }
+
+        var visited: Set<UInt64> = [baseRecordNumber]
+        var extensionRecords: [UInt64] = []
+
+        for attrList in attrListAttrs {
+            let listLength = Int(min(attrList.realSize, UInt64(Self.maxAttributeListBytes)))
+            guard listLength >= 26,
+                  let listBytes = readAttributeBytes(from: attrList, logicalOffset: 0, length: listLength) else {
+                continue
+            }
+            let refs = Self.parseAttributeListExtensionRecords(
+                from: listBytes,
+                excluding: &visited,
+                maxAdditionalRecords: Self.maxExtensionRecords - extensionRecords.count
+            )
+            extensionRecords.append(contentsOf: refs)
+            if extensionRecords.count >= Self.maxExtensionRecords {
+                break
+            }
+        }
+
+        for extRecordNum in extensionRecords {
+            guard let extRecord = readMFTRecord(number: extRecordNum) else {
+                continue
+            }
+            let extAttrs = parseAttributes(in: extRecord).filter { $0.typeCode != Self.attrAttributeList }
+            collected.append(contentsOf: extAttrs)
+        }
+
+        return Self.mergeNonResidentExtents(collected)
+    }
+
+    /// Decodes distinct extension MFT record numbers from a raw `$ATTRIBUTE_LIST` (`0x20`) stream.
+    internal static func parseAttributeListExtensionRecords(
+        from listBytes: [UInt8],
+        excluding visited: inout Set<UInt64>,
+        maxAdditionalRecords: Int
+    ) -> [UInt64] {
+        guard maxAdditionalRecords > 0 else { return [] }
+        var extensionRecords: [UInt64] = []
+        var cursor = 0
+        var entriesSeen = 0
+
+        while cursor + 26 <= listBytes.count && entriesSeen < Self.maxAttributeListEntries {
+            entriesSeen += 1
+            guard let entryLengthRaw = BinaryReader.uint16LE(listBytes, at: cursor + 4),
+                  let mftRefRaw = BinaryReader.uint64LE(listBytes, at: cursor + 16) else {
+                break
+            }
+            let entryLength = Int(entryLengthRaw)
+            guard entryLength >= 26, cursor + entryLength <= listBytes.count else {
+                break
+            }
+
+            let recordNumber = mftRefRaw & 0x0000_FFFF_FFFF_FFFF
+            if !visited.contains(recordNumber) {
+                visited.insert(recordNumber)
+                extensionRecords.append(recordNumber)
+                if extensionRecords.count >= maxAdditionalRecords {
+                    break
+                }
+            }
+
+            cursor += entryLength
+        }
+
+        return extensionRecords
+    }
+
+    /// Combines multi-extent non-resident attributes sharing `(typeCode, name)` into a single
+    /// ordered data-run stream sorted by `lowestVCN`, preserving resident attributes unchanged.
+    private static func mergeNonResidentExtents(_ attributes: [NTFSAttribute]) -> [NTFSAttribute] {
+        var nonResidentGroups: [AttributeKey: [NTFSAttribute]] = [:]
+        var orderedKeys: [AttributeKey] = []
+        var residentAttributes: [NTFSAttribute] = []
+
+        for attr in attributes {
+            if attr.isNonResident {
+                let key = AttributeKey(typeCode: attr.typeCode, name: attr.name)
+                if nonResidentGroups[key] == nil {
+                    orderedKeys.append(key)
+                    nonResidentGroups[key] = [attr]
+                } else {
+                    nonResidentGroups[key]?.append(attr)
+                }
+            } else {
+                residentAttributes.append(attr)
+            }
+        }
+
+        var merged: [NTFSAttribute] = residentAttributes
+        for key in orderedKeys {
+            guard let group = nonResidentGroups[key], !group.isEmpty else { continue }
+            if group.count == 1 {
+                merged.append(group[0])
+                continue
+            }
+            let sorted = group.sorted { $0.lowestVCN < $1.lowestVCN }
+            var combinedRuns: [NTFSDataRun] = []
+            for extent in sorted {
+                let remaining = max(0, Self.maxDataRuns - combinedRuns.count)
+                if remaining == 0 { break }
+                combinedRuns.append(contentsOf: extent.dataRuns.prefix(remaining))
+            }
+            let resolvedRealSize = sorted.first(where: { $0.lowestVCN == 0 })?.realSize
+                ?? sorted.map(\.realSize).max()
+                ?? 0
+            merged.append(NTFSAttribute(
+                typeCode: key.typeCode,
+                name: key.name,
+                isNonResident: true,
+                residentData: nil,
+                dataRuns: combinedRuns,
+                lowestVCN: sorted[0].lowestVCN,
+                realSize: resolvedRealSize
+            ))
+        }
+
+        return merged
+    }
 
     internal func parseAttributes(in record: [UInt8]) -> [NTFSAttribute] {
         guard let firstAttrOffsetRaw = BinaryReader.uint16LE(record, at: 0x14),
@@ -597,6 +738,7 @@ internal struct NTFSMFTParser {
                             isNonResident: false,
                             residentData: payload,
                             dataRuns: [],
+                            lowestVCN: 0,
                             realSize: UInt64(valueLength)
                         ))
                     }
@@ -604,6 +746,7 @@ internal struct NTFSMFTParser {
             } else {
                 // Non-resident attribute (header >= 64 bytes)
                 if attrLength >= 64,
+                   let lowestVCN = BinaryReader.uint64LE(record, at: cursor + 16),
                    let runsOffsetRaw = BinaryReader.uint16LE(record, at: cursor + 32),
                    let realSize = BinaryReader.uint64LE(record, at: cursor + 48) {
                     let runsOffset = Int(runsOffsetRaw)
@@ -616,6 +759,7 @@ internal struct NTFSMFTParser {
                             isNonResident: true,
                             residentData: nil,
                             dataRuns: runs,
+                            lowestVCN: lowestVCN,
                             realSize: realSize
                         ))
                     }

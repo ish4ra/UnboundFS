@@ -344,6 +344,55 @@ final class NTFSVolumeInspectorTests: XCTestCase {
         XCTAssertEqual(parser.inspectHibernationState(), .active)
     }
 
+    // MARK: - $ATTRIBUTE_LIST (0x20) Extension MFT Record Support
+
+    func testActiveHiberfilFoundThroughRootAttributeListExtensionRecord() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.logFile = .cleanRSTR
+        builder.hiberfil = .nonResident(Array("HIBR".utf8) + [UInt8](repeating: 0, count: 4092))
+        builder.putRootIndexAllocationInExtensionRecord = true
+        let url = try writeTempImage(builder.build(), name: "attrlist-root-hiber.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .forcedReadOnly)
+        XCTAssertEqual(report.metadata?.hibernationState, .active)
+        XCTAssertTrue(report.reasons.contains { $0.code == .windowsHibernated })
+    }
+
+    func testLogFileInspectedThroughAttributeListExtensionRecord() throws {
+        var cleanBuilder = SyntheticNTFSImageBuilder()
+        cleanBuilder.logFile = .cleanRSTR
+        cleanBuilder.putLogFileInExtensionRecord = true
+        let cleanURL = try writeTempImage(cleanBuilder.build(), name: "attrlist-logfile-clean.img")
+
+        let cleanReport = try inspectVerifyingImmutability(cleanURL)
+        XCTAssertEqual(cleanReport.verdict, .eligibleForReadWrite)
+        XCTAssertEqual(cleanReport.metadata?.journalState, .clean)
+
+        var dirtyLogBuilder = SyntheticNTFSImageBuilder()
+        dirtyLogBuilder.logFile = .versionedRSTR(major: 2, minor: 0, isClean: false)
+        dirtyLogBuilder.putLogFileInExtensionRecord = true
+        let dirtyURL = try writeTempImage(dirtyLogBuilder.build(), name: "attrlist-logfile-v2.img")
+
+        let dirtyReport = try inspectVerifyingImmutability(dirtyURL)
+        XCTAssertEqual(dirtyReport.verdict, .forcedReadOnly)
+        XCTAssertEqual(dirtyReport.metadata?.journalState, .unclean)
+        XCTAssertTrue(dirtyReport.reasons.contains { $0.code == .uncleanJournal })
+    }
+
+    func testCyclicAttributeListTerminatesSafelyWithoutHanging() throws {
+        var builder = SyntheticNTFSImageBuilder()
+        builder.logFile = .cleanRSTR
+        builder.cyclicRootAttributeList = true
+        let url = try writeTempImage(builder.build(), name: "attrlist-cyclic.img")
+
+        let report = try inspectVerifyingImmutability(url)
+
+        XCTAssertEqual(report.verdict, .eligibleForReadWrite)
+        XCTAssertEqual(report.metadata?.hibernationState, .notPresent)
+    }
+
     // MARK: - SHA-256 Known Vector Sanity Check
 
     func testSHA256HelperMatchesStandardVector() {

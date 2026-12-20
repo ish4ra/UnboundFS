@@ -24,12 +24,13 @@ public struct NewDrivePromptTracker: Sendable, Equatable {
         promptedDriveIDs.insert(bsdName)
     }
 
-    /// Processes an updated list of external NTFS drives and returns a newly connected
-    /// drive eligible for the plug-in Read/Write prompt, or `nil`.
-    public mutating func process(
+    /// Processes an updated list of external NTFS drives and returns ALL newly connected
+    /// drives eligible for auto-mount or the plug-in Read/Write prompt (supporting USB hubs
+    /// and multi-partition NTFS SSDs plugged in simultaneously).
+    public mutating func processNewDrives(
         drives: [DetectedDrive],
         activeManagedBSDs: Set<String>
-    ) -> DetectedDrive? {
+    ) -> [DetectedDrive] {
         let currentIDs = Set(drives.map(\.id))
         let retainedIDs = currentIDs.union(activeManagedBSDs)
 
@@ -37,27 +38,34 @@ public struct NewDrivePromptTracker: Sendable, Equatable {
             hasCompletedInitialSnapshot = true
             knownDriveIDs = retainedIDs
             promptedDriveIDs = retainedIDs
-            return nil
+            return []
         }
 
         // Forget drives that have been physically unplugged so re-inserting them prompts again.
         knownDriveIDs = knownDriveIDs.intersection(retainedIDs)
         promptedDriveIDs = promptedDriveIDs.intersection(retainedIDs)
 
-        var candidate: DetectedDrive?
+        var candidates: [DetectedDrive] = []
         for drive in drives {
             let isBrandNew = !knownDriveIDs.contains(drive.id)
             let notYetPrompted = !promptedDriveIDs.contains(drive.id)
             let notAlreadyRW = !activeManagedBSDs.contains(drive.id)
-            if isBrandNew && notYetPrompted && notAlreadyRW && candidate == nil {
-                candidate = drive
+            if isBrandNew && notYetPrompted && notAlreadyRW {
+                candidates.append(drive)
+                promptedDriveIDs.insert(drive.id)
             }
         }
 
         knownDriveIDs.formUnion(currentIDs)
-        if let candidate {
-            promptedDriveIDs.insert(candidate.id)
-        }
-        return candidate
+        return candidates
+    }
+
+    /// Processes an updated list of external NTFS drives and returns the first newly connected
+    /// drive eligible for the plug-in Read/Write prompt, or `nil`.
+    public mutating func process(
+        drives: [DetectedDrive],
+        activeManagedBSDs: Set<String>
+    ) -> DetectedDrive? {
+        processNewDrives(drives: drives, activeManagedBSDs: activeManagedBSDs).first
     }
 }
